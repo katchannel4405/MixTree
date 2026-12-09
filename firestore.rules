@@ -4,11 +4,16 @@ service cloud.firestore {
     function signedIn() { return request.auth != null; }
     function isMe(uid) { return signedIn() && request.auth.uid == uid; }
 
-    // 公開プロフィール（名前・色・X ID）
+    // 公開プロフィール（名前・色・X ID・Googleアイコン）
     match /users/{uid} {
       allow read: if signedIn();
       allow create, update: if isMe(uid)
-        && request.resource.data.keys().hasOnly(['name', 'color', 'createdAt', 'x'])
+        && request.resource.data.keys().hasOnly(['name', 'color', 'createdAt', 'x', 'photo'])
+        && (!('photo' in request.resource.data)
+            || (request.resource.data.photo is string
+                && request.resource.data.photo.size() <= 500
+                && (request.resource.data.photo == ''
+                    || request.resource.data.photo.matches('^https://[a-z0-9.-]*googleusercontent[.]com/.*'))))
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
         && request.resource.data.name.size() <= 20

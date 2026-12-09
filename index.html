@@ -187,7 +187,11 @@ onAuthStateChanged(auth, u => {
 function checkReady(){
   if (!Object.values(ready).every(Boolean)) return;
   if (S.phase === 'loading') {
-    if (db.users[ME]) S.phase = 'app';
+    if (db.users[ME]) {
+      S.phase = 'app';
+      const cur = db.users[ME].photo, now = authUser.photoURL || '';
+      if (cur && okPhoto(now) && cur !== now) setDoc(doc(fs,'users',ME), {photo: now}, {merge:true}).catch(() => {});
+    }
     else { S.phase = 'name'; S.nameDraft = (authUser.displayName || '').slice(0,20); }
     render();
   }
@@ -203,6 +207,13 @@ function refresh(){
 
 /* ---------- helpers ---------- */
 const live = t => song(t.from) && song(t.to);
+const okPhoto = p => typeof p === 'string' && /^https:\/\/[a-z0-9.-]*googleusercontent\.com\//.test(p);
+function av(u, px){
+  const st = px ? `width:${px}px;height:${px}px;border-radius:${px/2}px;font-size:${Math.round(px*.44)}px;` : '';
+  return okPhoto(u.photo)
+    ? `<img class="av" src="${esc(u.photo)}" alt="" referrerpolicy="no-referrer" style="${st}object-fit:cover;background:${esc(u.color)}">`
+    : `<span class="av" style="${st}background:${esc(u.color)}">${esc((u.name||'?')[0])}</span>`;
+}
 function visible(t){
   if (!live(t)) return false;
   if (S.mode === 'mine') return t.author === ME;
@@ -244,7 +255,7 @@ function vTop(){
   const me = user(ME);
   return `
   <div class="hd"><h1>MixTree</h1>
-    <button class="hbtn" data-act="user" data-uid="${esc(ME)}"><span class="av" style="background:${esc(me.color)}">${esc((me.name||'?')[0])}</span>マイページ</button>
+    <button class="hbtn" data-act="user" data-uid="${esc(ME)}">${av(me)}マイページ</button>
     <button class="hbtn" data-act="settings" aria-label="設定"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>設定</button>
   </div>
   <div class="pad">
@@ -325,7 +336,7 @@ function vBranch(t, word){
     </div>
     ${t.memo ? `<div class="memo">${esc(t.memo)}</div>` : ''}
     <div class="meta">
-      <span class="who"><button class="tap who" data-act="user" data-uid="${esc(t.author)}"><span class="av" style="background:${esc(u.color)}">${esc((u.name||'?')[0])}</span>${esc(u.name)}${mine?'（自分）':''}</button>${t.event?` ・ ${esc(t.event)}`:''}</span>
+      <span class="who"><button class="tap who" data-act="user" data-uid="${esc(t.author)}">${av(u)}${esc(u.name)}${mine?'（自分）':''}</button>${t.event?` ・ ${esc(t.event)}`:''}</span>
       <button class="tap cnt" data-act="open" data-id="${esc(t.id)}">${open?'▾':'▸'} ${word}のつなぎ ${kids.length}</button>
     </div>
     ${S.confirm === t.id ? `
@@ -354,7 +365,7 @@ function vUser(){
   return `${backHd('戻る')}
   <div class="pad">
     <div style="display:flex;align-items:center;gap:14px">
-      <span class="av" style="width:64px;height:64px;border-radius:32px;font-size:28px;background:${esc(u.color)}">${esc((u.name||'?')[0])}</span>
+      ${av(u, 64)}
       <div style="flex:1"><h1 style="margin:0;font:800 24px/1.2 'M PLUS 1',sans-serif">${esc(u.name)}</h1><div class="s">つなぎ ${list.length}件</div></div>
     </div>
     <div class="acts" style="margin-top:16px">
@@ -381,6 +392,17 @@ function vSettings(){
       <label class="lbl" for="sx">X ID（任意）</label>
       <input id="sx" class="field" maxlength="40" autocapitalize="off" autocorrect="off" placeholder="例：DJ_ABC（@は不要）" value="${esc(T.x)}">
       <p class="s" style="margin-top:6px">入力すると、ユーザーページに「Xを見る」ボタンが表示されます。空欄にすると表示されません。</p>
+    </div>
+    <div class="sec">
+      <p class="lbl">アイコン</p>
+      ${okPhoto(authUser && authUser.photoURL) ? `
+      <label style="display:flex;align-items:center;gap:12px;background:var(--s1);border-radius:12px;padding:12px 14px;min-height:56px">
+        <input id="sp" type="checkbox" ${T.photo ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--or)">
+        <img src="${esc(authUser.photoURL)}" alt="" width="36" height="36" referrerpolicy="no-referrer" style="border-radius:18px">
+        <span style="flex:1;font-size:14px">Googleのアイコンを使う</span>
+      </label>
+      <p class="s" style="margin-top:6px">オンにすると、このアイコンが他のユーザーにも表示されます。オフのときは名前の頭文字を表示します。</p>`
+      : `<p class="s">Googleアカウントにアイコンが設定されていないため、名前の頭文字を表示します。</p>`}
     </div>
     ${T.err ? `<p class="err">${esc(T.err)}</p>` : ''}
     <div class="sec"><button class="save" data-act="setsave">保存する</button></div>
@@ -568,7 +590,7 @@ document.addEventListener('click', e => {
   }
   else if (a === 'root') { S.hist = []; goRoot(b.dataset.song, false); }
   else if (a === 'user') { S.backTo = S.view; S.uid = b.dataset.uid; S.view = 'user'; render(); window.scrollTo(0,0); }
-  else if (a === 'settings') { S.backTo = S.view; S.set = {name: user(ME).name || '', x: user(ME).x || '', err:''}; S.view = 'settings'; render(); window.scrollTo(0,0); }
+  else if (a === 'settings') { S.backTo = S.view; S.set = {name: user(ME).name || '', x: user(ME).x || '', photo: !!user(ME).photo, err:''}; S.view = 'settings'; render(); window.scrollTo(0,0); }
   else if (a === 'uback') { S.view = S.backTo === 'tree' && song(S.root) ? 'tree' : 'top'; render(); }
   else if (a === 'follow') {
     const id = b.dataset.uid, on = db.follows.includes(id);
@@ -579,7 +601,8 @@ document.addEventListener('click', e => {
     if (!name) { S.set.err = '表示名を入力してください。'; render(); return; }
     if (x && !/^[A-Za-z0-9_]{1,15}$/.test(x)) { S.set.err = 'X IDは英数字と _ の15文字以内で入力してください（@は不要）。'; render(); return; }
     S.set.err = '';
-    setDoc(doc(fs,'users',ME), {name, x}, {merge:true}).catch(fail);
+    const gp = authUser && authUser.photoURL || '';
+    setDoc(doc(fs,'users',ME), {name, x, photo: S.set.photo && okPhoto(gp) ? gp : ''}, {merge:true}).catch(fail);
     S.view = S.backTo === 'tree' && song(S.root) ? 'tree' : 'top'; render();
   }
   else if (a === 'home') { S.view = 'top'; S.bpmEdit = false; render(); }
@@ -653,6 +676,7 @@ document.addEventListener('input', e => {
   else if (id === 'nm') S.nameDraft = v;
   else if (id === 'sn') S.set.name = v;
   else if (id === 'sx') S.set.x = v;
+  else if (id === 'sp') S.set.photo = e.target.checked;
   else if (id === 'pq') { A.pq = v; searchItunes(); $('#plist').innerHTML = vPickList(); }
   else if (id === 'memo') A.memo = v;
   else if (id === 'ev') A.event = v;
