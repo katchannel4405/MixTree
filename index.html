@@ -142,7 +142,7 @@ const COLORS = ['#ff7a45','#5ad1c8','#8f86ff','#f2c14e','#ff8fb1','#7fd67a'];
 let ME = null, authUser = null, unsubs = [];
 const db = {users:{}, follows:[], songs:[], trans:[], starred:[]};
 const ready = {users:false, songs:false, trans:false, priv:false};
-const S = {phase:'loading', view:'top', q:'', root:null, hist:[], dir:'next', mode:'all', open:null, confirm:null, add:null, bpmEdit:false, msg:'', nameDraft:''};
+const S = {phase:'loading', view:'top', q:'', root:null, hist:[], dir:'next', mode:'all', open:null, confirm:null, add:null, bpmEdit:false, msg:'', nameDraft:'', uid:null, backTo:'top', set:null};
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -193,7 +193,7 @@ function checkReady(){
 function refresh(){
   if (S.phase === 'name' && db.users[ME]) { S.phase = 'app'; render(); return; }
   if (S.phase !== 'app') return;
-  if (S.view === 'add' || S.bpmEdit) return;            // 入力中は画面を作り直さない
+  if (S.view === 'add' || S.view === 'settings' || S.bpmEdit) return;   // 入力中は画面を作り直さない
   if (S.view === 'top' && document.activeElement && document.activeElement.id === 'q') { $('#results').innerHTML = vResults(); return; }
   if (S.view === 'tree' && !song(S.root)) { S.view = 'top'; }
   render();
@@ -242,7 +242,7 @@ function vTop(){
   const me = user(ME);
   return `
   <div class="hd"><h1>MixTree</h1>
-    <span class="me"><span class="av" style="background:${esc(me.color)}">${esc((me.name||'?')[0])}</span>${esc(me.name)}</span>
+    <button class="me tap" data-act="settings" aria-label="設定"><span class="av" style="background:${esc(me.color)}">${esc((me.name||'?')[0])}</span>${esc(me.name)}</button>
   </div>
   <div class="pad">
     <label class="lbl" for="q">曲を検索</label>
@@ -322,7 +322,7 @@ function vBranch(t, word){
     </div>
     ${t.memo ? `<div class="memo">${esc(t.memo)}</div>` : ''}
     <div class="meta">
-      <span class="who"><span class="av" style="background:${esc(u.color)}">${esc((u.name||'?')[0])}</span>${esc(u.name)}${mine?'（自分）':''}${t.event?` ・ ${esc(t.event)}`:''}</span>
+      <span class="who"><button class="tap who" data-act="user" data-uid="${esc(t.author)}"><span class="av" style="background:${esc(u.color)}">${esc((u.name||'?')[0])}</span>${esc(u.name)}${mine?'（自分）':''}</button>${t.event?` ・ ${esc(t.event)}`:''}</span>
       <button class="tap cnt" data-act="open" data-id="${esc(t.id)}">${open?'▾':'▸'} ${word}のつなぎ ${kids.length}</button>
     </div>
     ${S.confirm === t.id ? `
@@ -341,6 +341,48 @@ function vBranch(t, word){
       <div class="s" style="color:#c9c4d2">${esc(k.memo || '（メモなし）')}</div>
       <div class="s" style="font-size:11px">${esc(ku.name)} ・ ${word}のつなぎ ${branches(ks.id).length}</div></div>
     </div></div>`;}).join('')}</div>` : ''}`;
+}
+
+/* ---------- user & settings ---------- */
+const backHd = label => `<div class="hd"><button class="ib" data-act="uback" aria-label="戻る"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#f2f0f5" stroke-width="2" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button><span class="s" style="flex:1">${label}</span></div>`;
+function vUser(){
+  const id = S.uid, u = user(id), mine = id === ME, fol = db.follows.includes(id);
+  const list = db.trans.filter(t => t.author === id && live(t)).sort((a,b) => (b.at||0) - (a.at||0));
+  return `${backHd('戻る')}
+  <div class="pad">
+    <div style="display:flex;align-items:center;gap:14px">
+      <span class="av" style="width:64px;height:64px;border-radius:32px;font-size:28px;background:${esc(u.color)}">${esc((u.name||'?')[0])}</span>
+      <div style="flex:1"><h1 style="margin:0;font:800 24px/1.2 'M PLUS 1',sans-serif">${esc(u.name)}</h1><div class="s">つなぎ ${list.length}件</div></div>
+    </div>
+    <div class="acts" style="margin-top:16px">
+      ${mine ? `<button class="go" data-act="settings">プロフィールを編集</button>`
+        : `<button class="go" data-act="follow" data-uid="${esc(id)}" style="${fol?'':'background:var(--tl);border-color:var(--tl);color:var(--bg)'}">${fol?'フォロー中（解除）':'フォローする'}</button>`}
+      ${u.x ? `<a class="del" href="https://x.com/${encodeURIComponent(u.x)}" target="_blank" rel="noopener" style="display:flex;align-items:center;text-decoration:none">Xを見る（@${esc(u.x)}）</a>` : ''}
+    </div>
+    ${!mine ? '<p class="s" style="margin-top:8px">フォローすると、樹形図の「フォロー中」でこの人のつなぎが表示されます。</p>' : ''}
+    <p class="lbl sec">最近のつなぎ</p>
+    ${list.length ? list.slice(0,20).map(t => `
+      <button class="recent card" style="display:block" data-act="root" data-song="${esc(t.from)}">
+        <div class="t" style="font-size:14px">${esc(song(t.from).title)} <span style="color:var(--or)">→</span> ${esc(song(t.to).title)}</div>
+        <div class="s" style="color:#c9c4d2;margin-top:2px">${esc(t.memo || '（メモなし）')}</div>
+      </button>`).join('') : '<p class="empty">まだつなぎがありません。</p>'}
+  </div>`;
+}
+function vSettings(){
+  const T = S.set;
+  return `${backHd('設定')}
+  <div class="pad">
+    <label class="lbl" for="sn">表示名（20文字まで）</label>
+    <input id="sn" class="field" maxlength="20" value="${esc(T.name)}">
+    <div class="sec">
+      <label class="lbl" for="sx">X ID（任意）</label>
+      <input id="sx" class="field" maxlength="40" autocapitalize="off" autocorrect="off" placeholder="例：Wang_chank（@は不要）" value="${esc(T.x)}">
+      <p class="s" style="margin-top:6px">入力すると、ユーザーページに「Xを見る」ボタンが表示されます。空欄にすると表示されません。</p>
+    </div>
+    ${T.err ? `<p class="err">${esc(T.err)}</p>` : ''}
+    <div class="sec"><button class="save" data-act="setsave">保存する</button></div>
+    <div class="foot" style="padding:24px 0">${esc(authUser && authUser.email || '')} でログイン中 ・ <button data-act="logout">ログアウト</button></div>
+  </div>`;
 }
 
 /* ---------- add ---------- */
@@ -416,7 +458,8 @@ function render(){
   const body = S.phase === 'login' ? vLogin()
     : S.phase === 'name' ? vName()
     : S.phase === 'loading' ? `<div class="hd"><h1>MixTree</h1></div><p class="pad s">読み込み中…</p>`
-    : S.view === 'tree' && song(S.root) ? vTree() : S.view === 'add' ? vAdd() : vTop();
+    : S.view === 'tree' && song(S.root) ? vTree() : S.view === 'add' ? vAdd()
+    : S.view === 'user' ? vUser() : S.view === 'settings' ? vSettings() : vTop();
   app.innerHTML = body + (S.msg && S.phase === 'app' ? `<div class="toast" role="alert">${esc(S.msg)}</div>` : '');
 }
 function goRoot(id, push){
@@ -442,6 +485,21 @@ document.addEventListener('click', e => {
       .catch(err => { S.msg = '保存できませんでした（' + err.code + '）'; render(); });
   }
   else if (a === 'root') { S.hist = []; goRoot(b.dataset.song, false); }
+  else if (a === 'user') { S.backTo = S.view; S.uid = b.dataset.uid; S.view = 'user'; render(); window.scrollTo(0,0); }
+  else if (a === 'settings') { S.backTo = S.view; S.set = {name: user(ME).name || '', x: user(ME).x || '', err:''}; S.view = 'settings'; render(); window.scrollTo(0,0); }
+  else if (a === 'uback') { S.view = S.backTo === 'tree' && song(S.root) ? 'tree' : 'top'; render(); }
+  else if (a === 'follow') {
+    const id = b.dataset.uid, on = db.follows.includes(id);
+    setDoc(doc(fs,'private',ME), {follows: on ? arrayRemove(id) : arrayUnion(id)}, {merge:true}).catch(fail);
+  }
+  else if (a === 'setsave') {
+    const name = S.set.name.trim(), x = S.set.x.trim().replace(/^@/,'').replace(/^https?:\/\/(www\.)?(x|twitter)\.com\//i,'').replace(/[/?#].*$/,'');
+    if (!name) { S.set.err = '表示名を入力してください。'; render(); return; }
+    if (x && !/^[A-Za-z0-9_]{1,15}$/.test(x)) { S.set.err = 'X IDは英数字と _ の15文字以内で入力してください（@は不要）。'; render(); return; }
+    S.set.err = '';
+    setDoc(doc(fs,'users',ME), {name, x}, {merge:true}).catch(fail);
+    S.view = S.backTo === 'tree' && song(S.root) ? 'tree' : 'top'; render();
+  }
   else if (a === 'home') { S.view = 'top'; S.bpmEdit = false; render(); }
   else if (a === 'dir') { S.dir = b.dataset.v; S.open = null; render(); }
   else if (a === 'mode') { S.mode = b.dataset.v; S.open = null; render(); }
@@ -501,6 +559,8 @@ document.addEventListener('input', e => {
   const id = e.target.id, v = e.target.value, A = S.add;
   if (id === 'q') { S.q = v; $('#results').innerHTML = vResults(); }
   else if (id === 'nm') S.nameDraft = v;
+  else if (id === 'sn') S.set.name = v;
+  else if (id === 'sx') S.set.x = v;
   else if (id === 'pq') { A.pq = v; $('#plist').innerHTML = vPickList(); }
   else if (id === 'memo') A.memo = v;
   else if (id === 'ev') A.event = v;
