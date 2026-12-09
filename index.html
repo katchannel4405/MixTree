@@ -440,7 +440,7 @@ function vPickList(){
   } else if (A.itLoading && A.itq !== raw) {
     h += `<p class="s" style="padding:10px">iTunesで検索中…</p>`;
   } else if (A.itErr && A.itq === raw) {
-    h += `<p class="s" style="padding:10px">iTunesの検索に失敗しました。通信状況を確認するか、手入力で登録してください。</p>`;
+    h += `<p class="s" style="padding:10px">${A.itErr === 'rate' ? 'iTunesへの検索が多すぎて一時的に断られました。少し待ってから再検索してください。' : 'iTunesの検索に失敗しました（' + esc(A.itErr) + '）。'}</p><button class="pi new" data-act="itretry">↻ iTunesで再検索</button>`;
   } else if (it.length) {
     h += `<p class="lbl" style="padding:8px 10px 0">iTunesの候補</p>` + it.map((r, i) =>
       `<button class="pi" data-act="itpick" data-i="${i}" style="display:flex;gap:10px;align-items:center">
@@ -452,23 +452,42 @@ function vPickList(){
   if (raw) h += `<button class="pi new" data-act="regstart">＋「${esc(raw)}」を手入力で登録</button>`;
   return h;
 }
-let itTimer = null, itSeq = 0;
-function itunes(term){
+let itTimer = null, itSeq = 0, composing = false;
+function itunesUrl(term, cb){
+  const p = {term, country:'jp', media:'music', entity:'song', limit:'12', lang:'ja_jp'};
+  if (cb) p.callback = cb;
+  return 'https://itunes.apple.com/search?' + new URLSearchParams(p);
+}
+function itunesJsonp(term){
   return new Promise((resolve, reject) => {
     const cb = '__it' + (++itSeq), sc = document.createElement('script');
-    const done = () => { delete window[cb]; sc.remove(); clearTimeout(t); };
-    const t = setTimeout(() => { done(); reject(new Error('timeout')); }, 8000);
+    const done = () => { window[cb] = () => {}; sc.remove(); clearTimeout(t); };
+    const t = setTimeout(() => { done(); reject(new Error('timeout')); }, 10000);
     window[cb] = data => { done(); resolve(data); };
-    sc.onerror = () => { done(); reject(new Error('network')); };
-    sc.src = 'https://itunes.apple.com/search?' + new URLSearchParams({term, country:'jp', media:'music', entity:'song', limit:'12', lang:'ja_jp', callback:cb});
+    sc.onerror = () => { done(); reject(new Error('jsonp')); };
+    sc.src = itunesUrl(term, cb);
     document.head.appendChild(sc);
   });
 }
-function searchItunes(){
-  const A = S.add; if (!A) return;
+async function itunes(term){
+  try {
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 10000);
+    const r = await fetch(itunesUrl(term), {signal: ctl.signal});
+    clearTimeout(t);
+    if (r.status === 403 || r.status === 429) throw Object.assign(new Error('rate'), {rate:true});
+    if (!r.ok) throw new Error('http' + r.status);
+    return await r.json();
+  } catch (e) {
+    if (e.rate) throw e;
+    return itunesJsonp(term);            // fetchが使えない環境ではJSONPで再挑戦
+  }
+}
+function searchItunes(force){
+  const A = S.add; if (!A || composing) return;
   const raw = A.pq.trim();
   clearTimeout(itTimer);
   if ([...raw].length < 3) return;
+  if (!force && A.itq === raw && !A.itErr) return;
   A.itLoading = true;
   itTimer = setTimeout(() => {
     itunes(raw).then(d => {
@@ -477,11 +496,14 @@ function searchItunes(){
         trackId: r.trackId, title: r.trackName, artist: r.artistName || '', album: r.collectionName || '',
         art: /^https:\/\//.test(r.artworkUrl100 || '') ? r.artworkUrl100 : ''
       }));
-      A.itq = raw; A.itErr = false; A.itLoading = false;
-    }).catch(() => { if (S.add && S.add.pq.trim() === raw) { A.it = []; A.itq = raw; A.itErr = true; A.itLoading = false; } })
-      .finally(() => { const el = $('#plist'); if (el && S.add && !S.add.reg) el.innerHTML = vPickList(); });
-  }, 350);
+      A.itq = raw; A.itErr = ''; A.itLoading = false;
+    }).catch(e => {
+      if (S.add && S.add.pq.trim() === raw) { A.it = []; A.itq = raw; A.itErr = e.rate ? 'rate' : (e.message || 'error'); A.itLoading = false; }
+    }).finally(() => { const el = $('#plist'); if (el && S.add && !S.add.reg) el.innerHTML = vPickList(); });
+  }, 600);
 }
+document.addEventListener('compositionstart', e => { if (e.target.id === 'pq') composing = true; });
+document.addEventListener('compositionend', e => { if (e.target.id === 'pq') { composing = false; if (S.add) { S.add.pq = e.target.value; searchItunes(); } } });
 function vRegister(){
   const R = S.add.reg, sim = similar(R.title);
   return `<div class="pick" style="padding:10px">
@@ -580,6 +602,7 @@ document.addEventListener('click', e => {
   else if (a === 'pickslot') { A.pick = A.pick === b.dataset.v ? null : b.dataset.v; A.pq = ''; A.reg = null; render(); $('#pq')?.focus(); }
   else if (a === 'choose') { A[A.pick] = b.dataset.song; A.reg = null; A.pq = ''; A.pick = A.pick === 'from' && !A.to ? 'to' : null; A.err = ''; render(); }
   else if (a === 'regstart') { A.reg = {title:A.pq.trim(), artist:'', bpm:''}; render(); $('#ra')?.focus(); }
+  else if (a === 'itretry') { S.add.itErr = ''; S.add.itq = ''; searchItunes(true); $('#plist').innerHTML = vPickList(); }
   else if (a === 'itpick') {
     const have = new Set(db.songs.map(s => s.itunesId).filter(Boolean));
     const r = (A.it || []).filter(x => !have.has(x.trackId))[+b.dataset.i]; if (!r) return;
