@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#121116">
+<title>MixTree</title>
+<meta name="claude:search" content="DJ用の曲つなぎ記録アプリの試作。曲を検索すると、その曲から過去に記録したつなぎが縦の樹形図で並び、一言メモ・記録者・お気に入りの星が付く。ダークテーマのスマホ向け画面。">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=M+PLUS+1:wght@700;800&family=Noto+Sans+JP:wght@400;500;700&display=swap">
+<style>
+/* VOICE: 暗いDJブースで一瞬で読める道具 / IDEA: CDJのキュー色(オレンジ)とテール(次の曲)
+   PICTURE: 縦に伸びる枝 / COLOUR: 墨 #121116, キューオレンジ #ff7a45, テール #5ad1c8
+   TYPE: M PLUS 1 見出し + Noto Sans JP 本文 / LAYOUT: 1カラム、下部に固定バー */
+:root{color-scheme:dark;--bg:#121116;--s1:#1f1d25;--s2:#1a1920;--line:#3a3644;--ink:#f2f0f5;--sub:#a9a4b3;--dim:#6b6675;--or:#ff7a45;--orbg:#2a1d18;--memo:#ffd2bf;--tl:#5ad1c8;--tll:#2c5f5b}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 'Noto Sans JP',system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--tl);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+#app{max-width:560px;margin:0 auto;min-height:100vh;padding:env(safe-area-inset-top) 0 calc(96px + env(safe-area-inset-bottom))}
+.hd{display:flex;align-items:center;gap:8px;padding:18px 16px 8px}
+.hd h1{margin:0;font:800 26px/1.1 'M PLUS 1',sans-serif;flex:1}
+.ib{width:44px;height:44px;border:0;background:none;border-radius:12px;display:grid;place-items:center}
+.lbl{font-size:12px;color:var(--sub);margin:0 0 6px}
+.pad{padding:0 16px}
+.search{display:flex;align-items:center;gap:10px;background:var(--s1);border:1.5px solid var(--or);border-radius:14px;padding:0 14px;height:52px}
+.search input{flex:1;background:none;border:0;outline:none;font-size:17px}
+.card{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:var(--s1);border:0;border-radius:14px;padding:12px 14px;margin-top:8px}
+.sw{width:40px;height:40px;border-radius:10px;flex:none;display:grid;place-items:center;font-weight:700;color:var(--bg)}
+.t{font-weight:700}
+.s{font-size:12px;color:var(--sub)}
+.num{font:800 20px 'M PLUS 1',sans-serif;color:var(--or);text-align:right}
+.empty{color:var(--sub);font-size:14px;padding:16px 0}
+.recent{background:var(--s2);border-radius:12px;padding:10px 14px;margin-top:8px}
+.fab{position:fixed;right:16px;bottom:calc(20px + env(safe-area-inset-bottom));height:56px;padding:0 22px;border:0;border-radius:28px;background:var(--or);color:var(--bg);font-weight:700;box-shadow:0 8px 24px rgba(255,122,69,.35)}
+.foot{font-size:11px;color:var(--dim);padding:20px 16px}
+.foot button{background:none;border:0;color:var(--sub);text-decoration:underline;font-size:11px;padding:0}
+</style>
+</head>
+<body>
+<div id="app"><div class="hd"><h1>MixTree</h1></div><p class="pad s">読み込み中…</p></div>
+
+<style>
+.root{margin:4px 16px 0;background:var(--or);color:var(--bg);border-radius:16px;padding:12px 16px}
+.root h2{margin:0;font:800 24px/1.2 'M PLUS 1',sans-serif}
+.seg{margin:10px 16px 0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;background:var(--s1);border-radius:12px;padding:4px}
+.seg button{height:38px;border:0;border-radius:9px;background:none;color:var(--sub);font-weight:700;font-size:13px}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:10px 16px 0}
+.chip{min-height:36px;padding:0 12px;border-radius:18px;border:1.5px solid var(--line);background:none;color:var(--sub);font-size:13px}
+.chip[aria-pressed=true]{border-color:var(--ink);color:var(--ink);font-weight:700}
+.tree{position:relative;margin:14px 16px 0 26px;padding-left:20px;display:flex;flex-direction:column;gap:10px}
+.tree::before{content:"";position:absolute;left:0;top:0;bottom:28px;width:2px;background:var(--line)}
+.br{position:relative;background:var(--s1);border-radius:14px;padding:10px 12px}
+.br::before{content:"";position:absolute;left:-21px;top:24px;width:20px;height:2px;background:var(--line)}
+.br.fav{background:var(--orbg);border:1.5px solid var(--or)}
+.br.fav::before{background:var(--or)}
+.br.open{box-shadow:0 0 0 1.5px var(--tl) inset}
+.br .top{display:flex;align-items:flex-start;gap:6px}
+.br .top>div{flex:1;padding-top:6px}
+.tap{all:unset;display:block;cursor:pointer}
+.star{width:44px;height:44px;margin:-4px -6px 0 0;border:0;background:none;display:grid;place-items:center}
+.memo{margin-top:4px;font-size:13px;color:var(--memo);background:rgba(255,122,69,.13);border-radius:8px;padding:6px 10px;white-space:pre-wrap}
+.meta{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;margin-top:8px;font-size:12px;color:var(--sub)}
+.who{display:flex;align-items:center;gap:6px}
+.av{width:20px;height:20px;border-radius:10px;display:grid;place-items:center;font-size:11px;font-weight:700;color:var(--bg)}
+.cnt{color:var(--tl);font-weight:700}
+.acts{display:flex;gap:8px;margin-top:8px}
+.go{flex:1;min-height:40px;border:1.5px solid var(--or);background:none;color:var(--or);border-radius:10px;font-weight:700;font-size:13px}
+.del{min-height:40px;padding:0 12px;border:1.5px solid var(--line);background:none;color:var(--sub);border-radius:10px;font-size:13px}
+.sub{position:relative;margin:-2px 0 0 22px;padding-left:18px;display:flex;flex-direction:column;gap:6px}
+.sub::before{content:"";position:absolute;left:0;top:-8px;bottom:22px;width:2px;background:var(--tll)}
+.gc{position:relative;background:var(--s2);border:1px solid var(--tll);border-radius:12px;padding:8px 10px}
+.gc::before{content:"";position:absolute;left:-19px;top:20px;width:18px;height:2px;background:var(--tll)}
+.gc .row{display:flex;align-items:center;gap:8px}
+.gc .go{flex:none;min-height:36px;padding:0 10px;font-size:12px}
+.bar{position:fixed;left:0;right:0;bottom:0;background:rgba(18,17,22,.94);backdrop-filter:blur(8px);border-top:1px solid #24222b;padding:10px 16px calc(10px + env(safe-area-inset-bottom))}
+.bar>div{max-width:528px;margin:0 auto;display:flex;gap:8px}
+.back{flex:1;min-height:48px;border:1.5px solid var(--line);background:var(--s1);border-radius:14px;text-align:left;padding:0 14px;font-size:13px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.back:disabled{opacity:.4}
+.rec{min-height:48px;padding:0 16px;border:0;border-radius:14px;background:var(--or);color:var(--bg);font-weight:700}
+</style>
+
+<style>
+.slot{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:var(--s1);border:1.5px solid var(--line);border-radius:14px;padding:12px 14px;min-height:56px}
+.slot.on{border-color:var(--tl)}
+.dot{width:10px;height:10px;border-radius:5px;flex:none}
+.arrow{display:flex;justify-content:center;padding:4px 0;color:var(--or)}
+.field{width:100%;background:var(--s1);border:1.5px solid var(--line);border-radius:12px;padding:12px 14px;font-size:16px;outline:none}
+.field:focus{border-color:var(--tl)}
+textarea.field{resize:vertical;min-height:72px}
+.pick{background:var(--s2);border-radius:12px;margin-top:8px;padding:6px}
+.pi{display:block;width:100%;text-align:left;border:0;background:none;border-radius:8px;padding:10px;min-height:44px}
+.pi:hover{background:var(--s1)}
+.pi.new{color:var(--tl)}
+.warn{background:#2a2410;border:1px solid #8a6d1a;border-radius:12px;padding:10px 12px;margin-top:8px;font-size:13px}
+.qc{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.qc button{min-height:34px;padding:0 10px;border-radius:17px;border:0;background:#2a2732;color:#e4e0ea;font-size:12px}
+.stars button{width:44px;height:44px;border:0;background:none;font-size:26px;color:var(--line);padding:0}
+.stars button.on{color:var(--or)}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.save{width:100%;min-height:54px;border:0;border-radius:16px;background:var(--or);color:var(--bg);font-weight:700;font-size:17px}
+.save:disabled{opacity:.4}
+.err{color:#ff9a9a;font-size:13px;margin-top:6px}
+.sec{margin-top:18px}
+</style>
+
+<style>
+.login{min-height:70vh;display:flex;flex-direction:column;justify-content:center;gap:16px;padding:0 24px}
+.login h1{margin:0;font:800 44px/1.05 'M PLUS 1',sans-serif}
+.login h1 span{color:var(--or)}
+.gbtn{min-height:54px;border:0;border-radius:16px;background:var(--ink);color:var(--bg);font-weight:700;font-size:16px;display:flex;align-items:center;justify-content:center;gap:10px}
+.toast{position:fixed;left:16px;right:16px;bottom:calc(84px + env(safe-area-inset-bottom));max-width:528px;margin:0 auto;background:#3a1d1d;border:1px solid #ff9a9a;color:#ffd6d6;border-radius:12px;padding:10px 14px;font-size:13px;z-index:10}
+.me{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--sub)}
+.bpmbtn{border:0;background:rgba(18,17,22,.18);color:var(--bg);border-radius:8px;padding:4px 8px;font-size:11px;font-weight:700;margin-left:6px;min-height:28px}
+.bpmrow{display:flex;gap:6px;margin-top:8px}
+.bpmrow input{flex:1;border:0;border-radius:10px;padding:8px 10px;font-size:16px;background:#fff3ec;color:#121116}
+.bpmrow button{border:0;border-radius:10px;padding:0 12px;font-weight:700;background:#121116;color:#fff}
+</style>
+
+<script type="module">
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
+import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
+import { getFirestore, collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, arrayUnion, arrayRemove } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
+
+const firebaseConfig = {
+  apiKey: "AIzaSyCylunlt225bFgF3Dq0_BtlMur0MHXmU9M",
+  authDomain: "mixtree-3e589.firebaseapp.com",
+  projectId: "mixtree-3e589",
+  storageBucket: "mixtree-3e589.firebasestorage.app",
+  messagingSenderId: "860287628053",
+  appId: "1:860287628053:web:64dfa83f3dd7ff17ff2f1c"
+};
+const fb = initializeApp(firebaseConfig);
+const auth = getAuth(fb);
+const fs = getFirestore(fb);
+
+const COLORS = ['#ff7a45','#5ad1c8','#8f86ff','#f2c14e','#ff8fb1','#7fd67a'];
+let ME = null, authUser = null, unsubs = [];
+const db = {users:{}, follows:[], songs:[], trans:[], starred:[]};
+const ready = {users:false, songs:false, trans:false, priv:false};
+const S = {phase:'loading', view:'top', q:'', root:null, hist:[], dir:'next', mode:'all', open:null, confirm:null, add:null, bpmEdit:false, msg:'', nameDraft:''};
+
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const song = id => db.songs.find(s => s.id === id);
+const user = id => db.users[id] || {name:'不明', color:'#6b6675'};
+const color = id => COLORS[[...String(id)].reduce((a,c)=>a+c.charCodeAt(0),0) % COLORS.length];
+const bpmTxt = b => !b ? 'BPM未登録' : String(b).replace(/\s*[-~〜]\s*/,'〜') + ' BPM';
+const bpmOk = b => !b || /^\d{2,3}(\s*-\s*\d{2,3})?$/.test(b);
+const bpmClean = b => String(b||'').trim().replace(/[〜~]/g,'-').normalize('NFKC');
+const norm = s => String(s||'').normalize('NFKC').toLowerCase()
+  .replace(/[(\[【（].*?[)\]】）]/g,'')
+  .replace(/\s+-\s+.*(remaster|tv|size|ver|edit).*$/i,'')
+  .replace(/[\s・\-~〜!！?？.,、。'"]/g,'');
+const similar = title => db.songs.filter(s => { const a = norm(s.title), b = norm(title); return a && b && (a === b || (b.length > 1 && (a.includes(b) || b.includes(a)))); });
+const newId = col => doc(collection(fs, col)).id;
+
+function fail(e){ console.error(e); S.msg = '保存できませんでした（' + (e && e.code || 'エラー') + '）。通信状況を確認してください。'; render(); setTimeout(() => { S.msg = ''; render(); }, 5000); }
+
+/* ---------- auth & data ---------- */
+onAuthStateChanged(auth, u => {
+  unsubs.forEach(f => f()); unsubs = [];
+  Object.keys(ready).forEach(k => ready[k] = false);
+  authUser = u; ME = u ? u.uid : null;
+  if (!u) { S.phase = 'login'; render(); return; }
+  S.phase = 'loading'; render();
+  const done = k => { ready[k] = true; checkReady(); };
+  unsubs.push(onSnapshot(collection(fs,'users'), snap => {
+    db.users = {}; snap.forEach(d => db.users[d.id] = d.data()); done('users'); refresh();
+  }, fail));
+  unsubs.push(onSnapshot(collection(fs,'songs'), snap => {
+    db.songs = snap.docs.map(d => ({id:d.id, ...d.data()})).sort((a,b) => (a.title||'').localeCompare(b.title||'','ja')); done('songs'); refresh();
+  }, fail));
+  unsubs.push(onSnapshot(collection(fs,'trans'), snap => {
+    db.trans = snap.docs.map(d => ({id:d.id, ...d.data()})); done('trans'); refresh();
+  }, fail));
+  unsubs.push(onSnapshot(doc(fs,'private',ME), d => {
+    const v = d.data() || {}; db.starred = v.starred || []; db.follows = v.follows || []; done('priv'); refresh();
+  }, fail));
+});
+function checkReady(){
+  if (!Object.values(ready).every(Boolean)) return;
+  if (S.phase === 'loading') {
+    if (db.users[ME]) S.phase = 'app';
+    else { S.phase = 'name'; S.nameDraft = (authUser.displayName || '').slice(0,20); }
+    render();
+  }
+}
+function refresh(){
+  if (S.phase === 'name' && db.users[ME]) { S.phase = 'app'; render(); return; }
+  if (S.phase !== 'app') return;
+  if (S.view === 'add' || S.bpmEdit) return;            // 入力中は画面を作り直さない
+  if (S.view === 'top' && document.activeElement && document.activeElement.id === 'q') { $('#results').innerHTML = vResults(); return; }
+  if (S.view === 'tree' && !song(S.root)) { S.view = 'top'; }
+  render();
+}
+
+/* ---------- helpers ---------- */
+const live = t => song(t.from) && song(t.to);
+function visible(t){
+  if (!live(t)) return false;
+  if (S.mode === 'mine') return t.author === ME;
+  if (S.mode === 'follow') return t.author === ME || db.follows.includes(t.author);
+  return true;
+}
+function sorted(list){
+  return list.sort((a,b) => (db.starred.includes(b.id) - db.starred.includes(a.id)) || ((b.rating||0) - (a.rating||0)) || ((b.at||0) - (a.at||0)));
+}
+function branches(songId, dir = S.dir){
+  return sorted(db.trans.filter(t => visible(t) && (dir === 'next' ? t.from === songId : t.to === songId)));
+}
+const other = (t, dir = S.dir) => dir === 'next' ? t.to : t.from;
+
+/* ---------- views ---------- */
+function vLogin(){
+  return `<div class="login">
+    <h1>Mix<span>Tree</span></h1>
+    <p class="s" style="font-size:14px;margin:0">曲と曲のつなぎを、一言メモ付きで記録・共有するDJ向けアプリ。</p>
+    <button class="gbtn" data-act="login">
+      <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M22.5 12.3c0-.8-.1-1.5-.2-2.2H12v4.2h5.9a5 5 0 0 1-2.2 3.3v2.7h3.5c2.1-1.9 3.3-4.7 3.3-8z"/><path fill="#34A853" d="M12 23c3 0 5.5-1 7.3-2.7l-3.5-2.7c-1 .7-2.3 1.1-3.8 1.1-2.9 0-5.4-2-6.3-4.7H2.1v2.8A11 11 0 0 0 12 23z"/><path fill="#FBBC05" d="M5.7 14c-.2-.7-.4-1.4-.4-2.1s.1-1.4.4-2.1V7H2.1a11 11 0 0 0 0 9.9z"/><path fill="#EA4335" d="M12 5.4c1.6 0 3.1.6 4.2 1.7l3.2-3.2A11 11 0 0 0 2.1 7l3.6 2.8C6.6 7.3 9.1 5.4 12 5.4z"/></svg>
+      Googleでログイン
+    </button>
+    ${S.msg ? `<p class="err">${esc(S.msg)}</p>` : ''}
+  </div>`;
+}
+function vName(){
+  return `<div class="login">
+    <h1 style="font-size:32px">表示名を決める</h1>
+    <p class="s" style="font-size:14px;margin:0">つなぎの記録者として他のユーザーに表示されます。あとで変更できるようにする予定です。</p>
+    <label class="lbl" for="nm" style="margin:0">表示名（20文字まで）</label>
+    <input id="nm" class="field" maxlength="20" value="${esc(S.nameDraft)}" placeholder="例：DJ Chang.K">
+    <button class="save" data-act="savename">はじめる</button>
+    ${S.msg ? `<p class="err">${esc(S.msg)}</p>` : ''}
+  </div>`;
+}
+function vTop(){
+  const recent = db.trans.filter(live).sort((a,b) => (b.at||0) - (a.at||0)).slice(0,4);
+  const me = user(ME);
+  return `
+  <div class="hd"><h1>MixTree</h1>
+    <span class="me"><span class="av" style="background:${esc(me.color)}">${esc((me.name||'?')[0])}</span>${esc(me.name)}</span>
+  </div>
+  <div class="pad">
+    <label class="lbl" for="q">曲を検索</label>
+    <div class="search">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ff7a45" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+      <input id="q" type="search" autocomplete="off" placeholder="曲名・アーティスト" value="${esc(S.q)}">
+    </div>
+    <div id="results">${vResults()}</div>
+    ${recent.length ? `<p class="lbl sec">最近記録されたつなぎ</p>` : ''}
+    ${recent.map(t=>`
+      <button class="recent card" style="display:block" data-act="root" data-song="${esc(t.from)}">
+        <div class="t" style="font-size:14px">${esc(song(t.from).title)} <span style="color:var(--or)">→</span> ${esc(song(t.to).title)}</div>
+        <div class="s" style="color:#c9c4d2;margin-top:2px">${esc(t.memo || '（メモなし）')} ・ ${esc(user(t.author).name)}</div>
+      </button>`).join('')}
+  </div>
+  <div class="foot">つなぎ ${db.trans.filter(live).length}件 ・ 曲 ${db.songs.length}曲 ・ <button data-act="logout">ログアウト</button></div>
+  <button class="fab" data-act="add">＋ つなぎを記録</button>`;
+}
+function vResults(){
+  if (!db.songs.length) return `<p class="empty">まだ曲がありません。右下の「つなぎを記録」から、最初のつなぎと曲を登録してください。</p>`;
+  const q = norm(S.q);
+  const list = q ? db.songs.filter(s => norm(s.title).includes(q) || norm(s.artist).includes(q)) : db.songs;
+  if (!list.length) return `<p class="empty">見つかりませんでした。右下の「つなぎを記録」から曲を登録できます。</p>`;
+  return `<p class="lbl sec" style="margin-top:14px">${q ? `検索結果 ${list.length}曲` : 'すべての曲'}</p>` + list.slice(0,50).map(s => {
+    const n = db.trans.filter(t => t.from === s.id && live(t)).length;
+    return `<button class="card" data-act="root" data-song="${esc(s.id)}">
+      <span class="sw" style="background:${color(s.id)}">♪</span>
+      <span style="flex:1"><span class="t" style="display:block">${esc(s.title)}</span><span class="s">${esc(s.artist)} ・ ${esc(bpmTxt(s.bpm))}</span></span>
+      <span><span class="num" style="display:block;${n?'':'color:var(--dim)'}">${n}</span><span class="s">つなぎ</span></span>
+    </button>`;
+  }).join('');
+}
+function vTree(){
+  const r = song(S.root);
+  const list = branches(S.root);
+  const prev = S.hist.length ? song(S.hist[S.hist.length-1]) : null;
+  const word = S.dir === 'next' ? '先' : '前';
+  return `
+  <div class="hd" style="padding-bottom:4px">
+    <button class="ib" data-act="home" aria-label="検索に戻る"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#f2f0f5" stroke-width="2" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <span class="s" style="flex:1">検索に戻る</span>
+  </div>
+  <div class="root">
+    <div style="font-size:11px;font-weight:700;opacity:.75">いまの曲</div>
+    <h2>${esc(r.title)}</h2>
+    <div style="font-size:12px;font-weight:500">${esc(r.artist)} ・ ${esc(bpmTxt(r.bpm))}${S.bpmEdit ? '' : `<button class="bpmbtn" data-act="bpmedit">BPMを${r.bpm?'修正':'登録'}</button>`}</div>
+    ${S.bpmEdit ? `<div class="bpmrow"><input id="bpmin" inputmode="numeric" placeholder="174 / 108-130" value="${esc(r.bpm)}" aria-label="BPM"><button data-act="bpmsave">保存</button><button data-act="bpmcancel" style="background:none;color:#121116">やめる</button></div>` : ''}
+  </div>
+  <div class="seg" role="group" aria-label="方向">
+    <button data-act="dir" data-v="next" aria-pressed="${S.dir==='next'}">次につなぐ曲 ${branches(S.root,'next').length}</button>
+    <button data-act="dir" data-v="prev" aria-pressed="${S.dir==='prev'}">この曲へ入る曲 ${branches(S.root,'prev').length}</button>
+  </div>
+  <div class="chips" role="group" aria-label="表示モード">
+    ${[['all','すべて'],['follow','フォロー中'],['mine','自分だけ']].map(([v,l]) =>
+      `<button class="chip" data-act="mode" data-v="${v}" aria-pressed="${S.mode===v}">${l}</button>`).join('')}
+  </div>
+  ${list.length ? `<div class="tree">${list.map(t => vBranch(t, word)).join('')}</div>`
+    : `<p class="empty pad">このモードで表示できるつなぎはまだありません。</p>`}
+  <div class="bar"><div>
+    <button class="back" data-act="back" ${prev?'':'disabled'}>← 一つ前に戻る${prev ? `：${esc(prev.title)}` : ''}</button>
+    <button class="rec" data-act="add">＋ 記録</button>
+  </div></div>`;
+}
+function vBranch(t, word){
+  const sid = other(t), s = song(sid), fav = db.starred.includes(t.id), open = S.open === t.id;
+  const kids = branches(sid), u = user(t.author), mine = t.author === ME;
+  return `
+  <div class="br${fav?' fav':''}${open?' open':''}">
+    <div class="top">
+      <button class="tap" data-act="open" data-id="${esc(t.id)}" aria-expanded="${open}" style="flex:1;padding-top:6px">
+        ${fav ? '<div style="font-size:11px;color:#ff9a70;font-weight:700">★ お気に入りのつなぎ</div>' : ''}
+        <div class="t" style="font-size:15px">${esc(s.title)} <span class="s" style="font-weight:400">${esc(bpmTxt(s.bpm))}</span></div>
+      </button>
+      <button class="star" data-act="star" data-id="${esc(t.id)}" aria-label="${fav?'お気に入りを外す':'お気に入りに追加'}" aria-pressed="${fav}">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="${fav?'#ff7a45':'none'}" stroke="${fav?'#ff7a45':'#6b6675'}" stroke-width="2" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></svg>
+      </button>
+    </div>
+    ${t.memo ? `<div class="memo">${esc(t.memo)}</div>` : ''}
+    <div class="meta">
+      <span class="who"><span class="av" style="background:${esc(u.color)}">${esc((u.name||'?')[0])}</span>${esc(u.name)}${mine?'（自分）':''}${t.event?` ・ ${esc(t.event)}`:''}</span>
+      <button class="tap cnt" data-act="open" data-id="${esc(t.id)}">${open?'▾':'▸'} ${word}のつなぎ ${kids.length}</button>
+    </div>
+    ${S.confirm === t.id ? `
+      <div class="warn">このつなぎを削除しますか？元に戻せません。
+        <div class="acts"><button class="del" data-act="delyes" data-id="${esc(t.id)}" style="border-color:#ff9a9a;color:#ff9a9a">削除する</button><button class="del" data-act="delno">やめる</button></div>
+      </div>` : open ? `
+      <div class="acts">
+        <button class="go" data-act="go" data-song="${esc(sid)}">この曲をつないだ</button>
+        ${mine ? `<button class="del" data-act="del" data-id="${esc(t.id)}">削除</button>` : ''}
+      </div>` : ''}
+  </div>
+  ${open && kids.length ? `<div class="sub">${kids.map(k => {
+    const ks = song(other(k)), ku = user(k.author);
+    return `<div class="gc"><div class="row">
+      <div style="flex:1"><div class="t" style="font-size:14px">${db.starred.includes(k.id)?'★ ':''}${esc(ks.title)}</div>
+      <div class="s" style="color:#c9c4d2">${esc(k.memo || '（メモなし）')}</div>
+      <div class="s" style="font-size:11px">${esc(ku.name)} ・ ${word}のつなぎ ${branches(ks.id).length}</div></div>
+    </div></div>`;}).join('')}</div>` : ''}`;
+}
+
+/* ---------- add ---------- */
+const QUICK = ['1サビ終わり','2サビ終わり','ラスサビ前','イントロから','アウトロで','ブレイクで','エコーアウト','低音交換','フェード'];
+function newAdd(fromId){ return {from:fromId||null, to:null, pick:fromId?'to':'from', pq:'', reg:null, memo:'', rating:3, event:'', err:''}; }
+function vAdd(){
+  const A = S.add;
+  const slot = (k, lab, c) => {
+    const s = song(A[k]);
+    return `<p class="lbl">${lab}</p>
+      <button class="slot${A.pick===k?' on':''}" data-act="pickslot" data-v="${k}">
+        <span class="dot" style="background:${c}"></span>
+        <span style="flex:1">${s ? `<span class="t" style="display:block">${esc(s.title)}</span><span class="s">${esc(s.artist)} ・ ${esc(bpmTxt(s.bpm))}</span>` : '<span class="s">タップして曲を選ぶ</span>'}</span>
+        <span class="s">${s?'変更':''}</span>
+      </button>${A.pick===k ? vPicker() : ''}`;
+  };
+  return `
+  <div class="hd">
+    <button class="ib" data-act="cancel" aria-label="閉じる"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#f2f0f5" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <h1 style="font-size:22px">つなぎを記録</h1>
+  </div>
+  <div class="pad">
+    ${slot('from','前の曲','#ff7a45')}
+    <div class="arrow"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M12 4v16M6 14l6 6 6-6"/></svg></div>
+    ${slot('to','次の曲','#5ad1c8')}
+    <div class="sec">
+      <label class="lbl" for="memo">一言メモ</label>
+      <textarea id="memo" class="field" maxlength="300" placeholder="例：1サビ終わりにイントロから流す">${esc(A.memo)}</textarea>
+      <div class="qc">${QUICK.map(w=>`<button data-act="quick" data-v="${esc(w)}">${esc(w)}</button>`).join('')}</div>
+    </div>
+    <div class="sec"><p class="lbl">おすすめ度</p><div class="stars">${[1,2,3,4,5].map(i=>`<button data-act="rate" data-v="${i}" class="${i<=A.rating?'on':''}" aria-label="おすすめ度${i}">★</button>`).join('')}</div></div>
+    <div class="sec"><label class="lbl" for="ev">使ったイベント（任意）</label><input id="ev" class="field" maxlength="100" value="${esc(A.event)}" placeholder="例：StellaRhythm vol.3"></div>
+    ${A.err ? `<p class="err">${esc(A.err)}</p>` : ''}
+    <div class="sec"><button class="save" data-act="save" ${A.from&&A.to?'':'disabled'}>保存する</button></div>
+  </div>`;
+}
+function vPicker(){
+  const A = S.add;
+  if (A.reg) return vRegister();
+  return `<div class="pick">
+    <input id="pq" class="field" autocomplete="off" placeholder="曲名で検索" value="${esc(A.pq)}">
+    <div id="plist">${vPickList()}</div>
+  </div>`;
+}
+function vPickList(){
+  const A = S.add, q = norm(A.pq);
+  const list = (q ? db.songs.filter(s => norm(s.title).includes(q) || norm(s.artist).includes(q)) : db.songs).slice(0,8);
+  return list.map(s => `<button class="pi" data-act="choose" data-song="${esc(s.id)}"><b>${esc(s.title)}</b> <span class="s">${esc(s.artist)} ・ ${esc(bpmTxt(s.bpm))}</span></button>`).join('')
+    + (A.pq.trim() ? `<button class="pi new" data-act="regstart">＋「${esc(A.pq.trim())}」を新しい曲として登録</button>`
+       : (db.songs.length ? '' : '<p class="s" style="padding:10px">曲名を入力すると、新しい曲として登録できます。</p>'));
+}
+function vRegister(){
+  const R = S.add.reg, sim = similar(R.title);
+  return `<div class="pick" style="padding:10px">
+    <p class="lbl">新しい曲を登録</p>
+    <label class="lbl" for="rt">曲名</label><input id="rt" class="field" maxlength="200" value="${esc(R.title)}">
+    <div class="grid2" style="margin-top:8px">
+      <div><label class="lbl" for="ra">アーティスト</label><input id="ra" class="field" maxlength="100" value="${esc(R.artist)}"></div>
+      <div><label class="lbl" for="rb">BPM（任意）</label><input id="rb" class="field" inputmode="numeric" placeholder="174 / 108-130" value="${esc(R.bpm)}"></div>
+    </div>
+    <div id="sim">${vSimilar(sim)}</div>
+    <div class="acts"><button class="del" data-act="regcancel">戻る</button><button class="go" data-act="regsave">登録する</button></div>
+  </div>`;
+}
+function vSimilar(sim){
+  return sim.length ? `<div class="warn">似た曲がすでに登録されています。同じ曲ならこちらを選んでください。違う曲ならそのまま「登録する」を押してください。
+    ${sim.map(s=>`<button class="pi" data-act="choose" data-song="${esc(s.id)}"><b>${esc(s.title)}</b> <span class="s">${esc(s.artist)}</span> ・ この曲を使う</button>`).join('')}</div>` : '';
+}
+
+/* ---------- render & events ---------- */
+function render(){
+  const app = $('#app');
+  const body = S.phase === 'login' ? vLogin()
+    : S.phase === 'name' ? vName()
+    : S.phase === 'loading' ? `<div class="hd"><h1>MixTree</h1></div><p class="pad s">読み込み中…</p>`
+    : S.view === 'tree' && song(S.root) ? vTree() : S.view === 'add' ? vAdd() : vTop();
+  app.innerHTML = body + (S.msg && S.phase === 'app' ? `<div class="toast" role="alert">${esc(S.msg)}</div>` : '');
+}
+function goRoot(id, push){
+  if (push && S.root && S.root !== id) S.hist.push(S.root);
+  S.root = id; S.open = null; S.confirm = null; S.bpmEdit = false; S.view = 'tree'; render(); window.scrollTo(0,0);
+}
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const a = b.dataset.act, A = S.add;
+  if (a === 'login') {
+    S.msg = ''; signInWithPopup(auth, new GoogleAuthProvider()).catch(err => {
+      S.msg = err.code === 'auth/popup-closed-by-user' ? '' : 'ログインできませんでした（' + err.code + '）。ホーム画面アプリで失敗する場合は、Safariで開いて試してください。';
+      render();
+    });
+  }
+  else if (a === 'logout') { S.view = 'top'; S.root = null; S.hist = []; signOut(auth); }
+  else if (a === 'savename') {
+    const name = ($('#nm').value || '').trim();
+    if (!name) { S.msg = '表示名を入力してください。'; render(); return; }
+    S.msg = '';
+    setDoc(doc(fs,'users',ME), {name, color: COLORS[Math.floor(Math.random()*COLORS.length)], createdAt: Date.now()})
+      .catch(err => { S.msg = '保存できませんでした（' + err.code + '）'; render(); });
+  }
+  else if (a === 'root') { S.hist = []; goRoot(b.dataset.song, false); }
+  else if (a === 'home') { S.view = 'top'; S.bpmEdit = false; render(); }
+  else if (a === 'dir') { S.dir = b.dataset.v; S.open = null; render(); }
+  else if (a === 'mode') { S.mode = b.dataset.v; S.open = null; render(); }
+  else if (a === 'open') { S.open = S.open === b.dataset.id ? null : b.dataset.id; S.confirm = null; render(); }
+  else if (a === 'star') {
+    const id = b.dataset.id, fav = db.starred.includes(id);
+    setDoc(doc(fs,'private',ME), {starred: fav ? arrayRemove(id) : arrayUnion(id)}, {merge:true}).catch(fail);
+  }
+  else if (a === 'go') goRoot(b.dataset.song, true);
+  else if (a === 'back') { if (S.hist.length) { S.root = S.hist.pop(); S.open = null; S.confirm = null; S.bpmEdit = false; render(); window.scrollTo(0,0); } }
+  else if (a === 'del') { S.confirm = b.dataset.id; render(); }
+  else if (a === 'delno') { S.confirm = null; render(); }
+  else if (a === 'delyes') {
+    const id = b.dataset.id; S.confirm = null;
+    deleteDoc(doc(fs,'trans',id)).catch(fail);
+    if (db.starred.includes(id)) setDoc(doc(fs,'private',ME), {starred: arrayRemove(id)}, {merge:true}).catch(()=>{});
+  }
+  else if (a === 'bpmedit') { S.bpmEdit = true; render(); $('#bpmin')?.focus(); }
+  else if (a === 'bpmcancel') { S.bpmEdit = false; render(); }
+  else if (a === 'bpmsave') {
+    const v = bpmClean($('#bpmin').value);
+    if (!bpmOk(v)) { S.msg = 'BPMは「174」か「108-130」の形で入力してください。'; render(); setTimeout(()=>{S.msg='';render();},4000); return; }
+    S.bpmEdit = false;
+    updateDoc(doc(fs,'songs',S.root), {bpm:v, bpmBy:ME, bpmAt:Date.now()}).catch(fail);
+    render();
+  }
+  else if (a === 'add') { S.add = newAdd(S.view === 'tree' ? S.root : null); S.view = 'add'; S.bpmEdit = false; render(); window.scrollTo(0,0); }
+  else if (a === 'cancel') { S.view = S.root && song(S.root) ? 'tree' : 'top'; render(); }
+  else if (a === 'pickslot') { A.pick = A.pick === b.dataset.v ? null : b.dataset.v; A.pq = ''; A.reg = null; render(); $('#pq')?.focus(); }
+  else if (a === 'choose') { A[A.pick] = b.dataset.song; A.reg = null; A.pq = ''; A.pick = A.pick === 'from' && !A.to ? 'to' : null; A.err = ''; render(); }
+  else if (a === 'regstart') { A.reg = {title:A.pq.trim(), artist:'', bpm:''}; render(); $('#ra')?.focus(); }
+  else if (a === 'regcancel') { A.reg = null; render(); }
+  else if (a === 'regsave') {
+    const R = A.reg, title = R.title.trim(), bpm = bpmClean(R.bpm);
+    if (!title) { A.err = '曲名を入力してください。'; render(); return; }
+    if (!bpmOk(bpm)) { A.err = 'BPMは「174」か「108-130」の形で入力してください。'; render(); return; }
+    const id = newId('songs');
+    const data = {title, artist: R.artist.trim() || '不明', bpm, createdBy: ME, createdAt: Date.now()};
+    db.songs.push({id, ...data});
+    setDoc(doc(fs,'songs',id), data).catch(fail);
+    A[A.pick] = id; A.reg = null; A.pq = ''; A.err = ''; A.pick = A.pick === 'from' && !A.to ? 'to' : null; render();
+  }
+  else if (a === 'quick') { A.memo = (A.memo ? A.memo + (/[、。\s]$/.test(A.memo)?'':'、') : '') + b.dataset.v; render(); }
+  else if (a === 'rate') { A.rating = +b.dataset.v; render(); }
+  else if (a === 'save') {
+    if (!A.from || !A.to) return;
+    if (A.from === A.to) { A.err = '前の曲と次の曲が同じです。'; render(); return; }
+    const id = newId('trans');
+    const data = {from:A.from, to:A.to, memo:A.memo.trim().slice(0,300), rating:A.rating, event:A.event.trim().slice(0,100), author:ME, at:Date.now()};
+    db.trans.push({id, ...data});
+    setDoc(doc(fs,'trans',id), data).catch(fail);
+    S.hist = []; S.dir = 'next'; goRoot(A.from, false);
+  }
+});
+
+document.addEventListener('input', e => {
+  const id = e.target.id, v = e.target.value, A = S.add;
+  if (id === 'q') { S.q = v; $('#results').innerHTML = vResults(); }
+  else if (id === 'nm') S.nameDraft = v;
+  else if (id === 'pq') { A.pq = v; $('#plist').innerHTML = vPickList(); }
+  else if (id === 'memo') A.memo = v;
+  else if (id === 'ev') A.event = v;
+  else if (id === 'rt' || id === 'ra' || id === 'rb') {
+    A.reg[{rt:'title',ra:'artist',rb:'bpm'}[id]] = v;
+    if (id === 'rt') $('#sim').innerHTML = vSimilar(similar(v));
+  }
+});
+
+render();
+</script>
+</body>
+</html>
