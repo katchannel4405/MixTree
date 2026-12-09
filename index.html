@@ -269,7 +269,7 @@ function vResults(){
   return `<p class="lbl sec" style="margin-top:14px">${q ? `検索結果 ${list.length}曲` : 'すべての曲'}</p>` + list.slice(0,50).map(s => {
     const n = db.trans.filter(t => t.from === s.id && live(t)).length;
     return `<button class="card" data-act="root" data-song="${esc(s.id)}">
-      <span class="sw" style="background:${color(s.id)}">♪</span>
+      ${s.artwork ? `<img class="sw" src="${esc(s.artwork)}" alt="" width="40" height="40" loading="lazy">` : `<span class="sw" style="background:${color(s.id)}">♪</span>`}
       <span style="flex:1"><span class="t" style="display:block">${esc(s.title)}</span><span class="s">${esc(s.artist)} ・ ${esc(bpmTxt(s.bpm))}</span></span>
       <span><span class="num" style="display:block;${n?'':'color:var(--dim)'}">${n}</span><span class="s">つなぎ</span></span>
     </button>`;
@@ -428,16 +428,65 @@ function vPicker(){
   </div>`;
 }
 function vPickList(){
-  const A = S.add, q = norm(A.pq);
-  const list = (q ? db.songs.filter(s => norm(s.title).includes(q) || norm(s.artist).includes(q)) : db.songs).slice(0,8);
-  return list.map(s => `<button class="pi" data-act="choose" data-song="${esc(s.id)}"><b>${esc(s.title)}</b> <span class="s">${esc(s.artist)} ・ ${esc(bpmTxt(s.bpm))}</span></button>`).join('')
-    + (A.pq.trim() ? `<button class="pi new" data-act="regstart">＋「${esc(A.pq.trim())}」を新しい曲として登録</button>`
-       : (db.songs.length ? '' : '<p class="s" style="padding:10px">曲名を入力すると、新しい曲として登録できます。</p>'));
+  const A = S.add, raw = A.pq.trim(), q = norm(raw);
+  const local = q ? db.songs.filter(s => norm(s.title).includes(q) || norm(s.artist).includes(q)).slice(0,8) : [];
+  const have = new Set(db.songs.map(s => s.itunesId).filter(Boolean));
+  const it = (A.itq === raw ? A.it : []).filter(r => !have.has(r.trackId));
+  let h = '';
+  if (local.length) h += `<p class="lbl" style="padding:6px 10px 0">登録済みの曲</p>` + local.map(s =>
+    `<button class="pi" data-act="choose" data-song="${esc(s.id)}"><b>${esc(s.title)}</b> <span class="s">${esc(s.artist)} ・ ${esc(bpmTxt(s.bpm))}</span></button>`).join('');
+  if ([...raw].length < 3) {
+    h += `<p class="s" style="padding:10px">${raw ? '3文字以上入力すると、iTunesからも候補を探します。' : '曲名を入力してください。3文字以上でiTunesからも候補を探します。'}</p>`;
+  } else if (A.itLoading && A.itq !== raw) {
+    h += `<p class="s" style="padding:10px">iTunesで検索中…</p>`;
+  } else if (A.itErr && A.itq === raw) {
+    h += `<p class="s" style="padding:10px">iTunesの検索に失敗しました。通信状況を確認するか、手入力で登録してください。</p>`;
+  } else if (it.length) {
+    h += `<p class="lbl" style="padding:8px 10px 0">iTunesの候補</p>` + it.map((r, i) =>
+      `<button class="pi" data-act="itpick" data-i="${i}" style="display:flex;gap:10px;align-items:center">
+        ${r.art ? `<img src="${esc(r.art)}" alt="" width="40" height="40" style="border-radius:6px;flex:none" loading="lazy">` : ''}
+        <span><b>${esc(r.title)}</b><br><span class="s">${esc(r.artist)}${r.album ? ' ・ ' + esc(r.album) : ''}</span></span></button>`).join('');
+  } else if (A.itq === raw) {
+    h += `<p class="s" style="padding:10px">iTunesに見つかりませんでした。</p>`;
+  }
+  if (raw) h += `<button class="pi new" data-act="regstart">＋「${esc(raw)}」を手入力で登録</button>`;
+  return h;
+}
+let itTimer = null, itSeq = 0;
+function itunes(term){
+  return new Promise((resolve, reject) => {
+    const cb = '__it' + (++itSeq), sc = document.createElement('script');
+    const done = () => { delete window[cb]; sc.remove(); clearTimeout(t); };
+    const t = setTimeout(() => { done(); reject(new Error('timeout')); }, 8000);
+    window[cb] = data => { done(); resolve(data); };
+    sc.onerror = () => { done(); reject(new Error('network')); };
+    sc.src = 'https://itunes.apple.com/search?' + new URLSearchParams({term, country:'jp', media:'music', entity:'song', limit:'12', lang:'ja_jp', callback:cb});
+    document.head.appendChild(sc);
+  });
+}
+function searchItunes(){
+  const A = S.add; if (!A) return;
+  const raw = A.pq.trim();
+  clearTimeout(itTimer);
+  if ([...raw].length < 3) return;
+  A.itLoading = true;
+  itTimer = setTimeout(() => {
+    itunes(raw).then(d => {
+      if (!S.add || S.add.pq.trim() !== raw) return;
+      A.it = (d.results || []).filter(r => r.trackId && r.trackName).map(r => ({
+        trackId: r.trackId, title: r.trackName, artist: r.artistName || '', album: r.collectionName || '',
+        art: /^https:\/\//.test(r.artworkUrl100 || '') ? r.artworkUrl100 : ''
+      }));
+      A.itq = raw; A.itErr = false; A.itLoading = false;
+    }).catch(() => { if (S.add && S.add.pq.trim() === raw) { A.it = []; A.itq = raw; A.itErr = true; A.itLoading = false; } })
+      .finally(() => { const el = $('#plist'); if (el && S.add && !S.add.reg) el.innerHTML = vPickList(); });
+  }, 350);
 }
 function vRegister(){
   const R = S.add.reg, sim = similar(R.title);
   return `<div class="pick" style="padding:10px">
-    <p class="lbl">新しい曲を登録</p>
+    <p class="lbl">${R.itunesId ? 'iTunesの情報で登録（BPMを足せます）' : '新しい曲を登録'}</p>
+    ${R.artwork ? `<img src="${esc(R.artwork)}" alt="" width="56" height="56" style="border-radius:8px;margin-bottom:8px">` : ''}
     <label class="lbl" for="rt">曲名</label><input id="rt" class="field" maxlength="200" value="${esc(R.title)}">
     <div class="grid2" style="margin-top:8px">
       <div><label class="lbl" for="ra">アーティスト</label><input id="ra" class="field" maxlength="100" value="${esc(R.artist)}"></div>
@@ -531,6 +580,13 @@ document.addEventListener('click', e => {
   else if (a === 'pickslot') { A.pick = A.pick === b.dataset.v ? null : b.dataset.v; A.pq = ''; A.reg = null; render(); $('#pq')?.focus(); }
   else if (a === 'choose') { A[A.pick] = b.dataset.song; A.reg = null; A.pq = ''; A.pick = A.pick === 'from' && !A.to ? 'to' : null; A.err = ''; render(); }
   else if (a === 'regstart') { A.reg = {title:A.pq.trim(), artist:'', bpm:''}; render(); $('#ra')?.focus(); }
+  else if (a === 'itpick') {
+    const have = new Set(db.songs.map(s => s.itunesId).filter(Boolean));
+    const r = (A.it || []).filter(x => !have.has(x.trackId))[+b.dataset.i]; if (!r) return;
+    const same = db.songs.find(s => s.itunesId === r.trackId);
+    if (same) { A[A.pick] = same.id; A.pq = ''; A.pick = A.pick === 'from' && !A.to ? 'to' : null; render(); return; }
+    A.reg = {title:r.title, artist:r.artist, bpm:'', itunesId:r.trackId, artwork:r.art}; render(); $('#rb')?.focus();
+  }
   else if (a === 'regcancel') { A.reg = null; render(); }
   else if (a === 'regsave') {
     const R = A.reg, title = R.title.trim(), bpm = bpmClean(R.bpm);
@@ -538,6 +594,8 @@ document.addEventListener('click', e => {
     if (!bpmOk(bpm)) { A.err = 'BPMは「174」か「108-130」の形で入力してください。'; render(); return; }
     const id = newId('songs');
     const data = {title, artist: R.artist.trim() || '不明', bpm, createdBy: ME, createdAt: Date.now()};
+    if (R.itunesId) data.itunesId = R.itunesId;
+    if (R.artwork) data.artwork = R.artwork;
     db.songs.push({id, ...data});
     setDoc(doc(fs,'songs',id), data).catch(fail);
     A[A.pick] = id; A.reg = null; A.pq = ''; A.err = ''; A.pick = A.pick === 'from' && !A.to ? 'to' : null; render();
@@ -561,7 +619,7 @@ document.addEventListener('input', e => {
   else if (id === 'nm') S.nameDraft = v;
   else if (id === 'sn') S.set.name = v;
   else if (id === 'sx') S.set.x = v;
-  else if (id === 'pq') { A.pq = v; $('#plist').innerHTML = vPickList(); }
+  else if (id === 'pq') { A.pq = v; searchItunes(); $('#plist').innerHTML = vPickList(); }
   else if (id === 'memo') A.memo = v;
   else if (id === 'ev') A.event = v;
   else if (id === 'rt' || id === 'ra' || id === 'rb') {
