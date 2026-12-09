@@ -232,7 +232,7 @@ function vName(){
     <h1 style="font-size:32px">表示名を決める</h1>
     <p class="s" style="font-size:14px;margin:0">つなぎの記録者として他のユーザーに表示されます。あとで変更できるようにする予定です。</p>
     <label class="lbl" for="nm" style="margin:0">表示名（20文字まで）</label>
-    <input id="nm" class="field" maxlength="20" value="${esc(S.nameDraft)}" placeholder="例：DJ Chang.K">
+    <input id="nm" class="field" maxlength="20" value="${esc(S.nameDraft)}" placeholder="例：DJ ABC">
     <button class="save" data-act="savename">はじめる</button>
     ${S.msg ? `<p class="err">${esc(S.msg)}</p>` : ''}
   </div>`;
@@ -376,7 +376,7 @@ function vSettings(){
     <input id="sn" class="field" maxlength="20" value="${esc(T.name)}">
     <div class="sec">
       <label class="lbl" for="sx">X ID（任意）</label>
-      <input id="sx" class="field" maxlength="40" autocapitalize="off" autocorrect="off" placeholder="例：Wang_chank（@は不要）" value="${esc(T.x)}">
+      <input id="sx" class="field" maxlength="40" autocapitalize="off" autocorrect="off" placeholder="例：DJ_ABC（@は不要）" value="${esc(T.x)}">
       <p class="s" style="margin-top:6px">入力すると、ユーザーページに「Xを見る」ボタンが表示されます。空欄にすると表示されません。</p>
     </div>
     ${T.err ? `<p class="err">${esc(T.err)}</p>` : ''}
