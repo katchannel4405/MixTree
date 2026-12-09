@@ -427,27 +427,28 @@ function vPicker(){
     <div id="plist">${vPickList()}</div>
   </div>`;
 }
+const extKeys = () => new Set(db.songs.flatMap(s => [s.itunesId ? 'itunes:' + s.itunesId : '', s.deezerId ? 'deezer:' + s.deezerId : '']).filter(Boolean));
 function vPickList(){
   const A = S.add, raw = A.pq.trim(), q = norm(raw);
   const local = q ? db.songs.filter(s => norm(s.title).includes(q) || norm(s.artist).includes(q)).slice(0,8) : [];
-  const have = new Set(db.songs.map(s => s.itunesId).filter(Boolean));
-  const it = (A.itq === raw ? A.it : []).filter(r => !have.has(r.trackId));
+  const have = extKeys();
+  const it = (A.itq === raw ? A.it : []).filter(r => !have.has(r.src + ':' + r.trackId));
   let h = '';
   if (local.length) h += `<p class="lbl" style="padding:6px 10px 0">登録済みの曲</p>` + local.map(s =>
     `<button class="pi" data-act="choose" data-song="${esc(s.id)}"><b>${esc(s.title)}</b> <span class="s">${esc(s.artist)} ・ ${esc(bpmTxt(s.bpm))}</span></button>`).join('');
   if ([...raw].length < 3) {
-    h += `<p class="s" style="padding:10px">${raw ? '3文字以上入力すると、iTunesからも候補を探します。' : '曲名を入力してください。3文字以上でiTunesからも候補を探します。'}</p>`;
+    h += `<p class="s" style="padding:10px">${raw ? '3文字以上入力すると、ネットからも候補を探します。' : '曲名を入力してください。3文字以上でネットからも候補を探します。'}</p>`;
   } else if (A.itLoading && A.itq !== raw) {
-    h += `<p class="s" style="padding:10px">iTunesで検索中…</p>`;
+    h += `<p class="s" style="padding:10px">ネットで検索中…</p>`;
   } else if (A.itErr && A.itq === raw) {
-    h += `<p class="s" style="padding:10px">${A.itErr === 'rate' ? 'iTunesへの検索が多すぎて一時的に断られました。少し待ってから再検索してください。' : 'iTunesの検索に失敗しました（' + esc(A.itErr) + '）。'}</p><button class="pi new" data-act="itretry">↻ iTunesで再検索</button>`;
+    h += `<p class="s" style="padding:10px">${A.itErr === 'rate' ? '検索が多すぎて一時的に断られました。少し待ってから再検索してください。' : 'ネットの検索に失敗しました（' + esc(A.itErr) + '）。'}</p><button class="pi new" data-act="itretry">↻ もう一度検索</button>`;
   } else if (it.length) {
-    h += `<p class="lbl" style="padding:8px 10px 0">iTunesの候補</p>` + it.map((r, i) =>
+    h += `<p class="lbl" style="padding:8px 10px 0">ネットの候補（${it[0].src === 'deezer' ? 'Deezer' : 'iTunes'}）</p>` + it.map((r, i) =>
       `<button class="pi" data-act="itpick" data-i="${i}" style="display:flex;gap:10px;align-items:center">
         ${r.art ? `<img src="${esc(r.art)}" alt="" width="40" height="40" style="border-radius:6px;flex:none" loading="lazy">` : ''}
         <span><b>${esc(r.title)}</b><br><span class="s">${esc(r.artist)}${r.album ? ' ・ ' + esc(r.album) : ''}</span></span></button>`).join('');
-  } else if (A.itq === raw) {
-    h += `<p class="s" style="padding:10px">iTunesに見つかりませんでした。</p>`;
+  } else if (A.itq === raw && !(A.it || []).length) {
+    h += `<p class="s" style="padding:10px">ネットでも見つかりませんでした。</p>`;
   }
   if (raw) h += `<button class="pi new" data-act="regstart">＋「${esc(raw)}」を手入力で登録</button>`;
   return h;
@@ -469,7 +470,14 @@ function itunesJsonp(term){
     document.head.appendChild(sc);
   });
 }
+const SEARCH_PROXY = 'https://mixtree-itunes.katchannel4405.workers.dev/search';
 async function itunes(term){
+  try {
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 12000);
+    const r = await fetch(SEARCH_PROXY + '?' + new URLSearchParams({term}), {signal: ctl.signal});
+    clearTimeout(t);
+    if (r.ok) return await r.json();
+  } catch (e) { /* 中継が使えないときは iTunes に直接問い合わせる */ }
   try {
     const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 10000);
     const r = await fetch(itunesUrl(term), {signal: ctl.signal});
@@ -493,7 +501,7 @@ function searchItunes(force){
     itunes(raw).then(d => {
       if (!S.add || S.add.pq.trim() !== raw) return;
       A.it = (d.results || []).filter(r => r.trackId && r.trackName).map(r => ({
-        trackId: r.trackId, title: r.trackName, artist: r.artistName || '', album: r.collectionName || '',
+        trackId: r.trackId, src: r.source === 'deezer' ? 'deezer' : 'itunes', title: r.trackName, artist: r.artistName || '', album: r.collectionName || '',
         art: /^https:\/\//.test(r.artworkUrl100 || '') ? r.artworkUrl100 : ''
       }));
       A.itq = raw; A.itErr = ''; A.itLoading = false;
@@ -507,7 +515,7 @@ document.addEventListener('compositionend', e => { if (e.target.id === 'pq') { c
 function vRegister(){
   const R = S.add.reg, sim = similar(R.title);
   return `<div class="pick" style="padding:10px">
-    <p class="lbl">${R.itunesId ? 'iTunesの情報で登録（BPMを足せます）' : '新しい曲を登録'}</p>
+    <p class="lbl">${R.extId ? (R.src === 'deezer' ? 'Deezer' : 'iTunes') + 'の情報で登録（BPMを足せます）' : '新しい曲を登録'}</p>
     ${R.artwork ? `<img src="${esc(R.artwork)}" alt="" width="56" height="56" style="border-radius:8px;margin-bottom:8px">` : ''}
     <label class="lbl" for="rt">曲名</label><input id="rt" class="field" maxlength="200" value="${esc(R.title)}">
     <div class="grid2" style="margin-top:8px">
@@ -604,11 +612,11 @@ document.addEventListener('click', e => {
   else if (a === 'regstart') { A.reg = {title:A.pq.trim(), artist:'', bpm:''}; render(); $('#ra')?.focus(); }
   else if (a === 'itretry') { S.add.itErr = ''; S.add.itq = ''; searchItunes(true); $('#plist').innerHTML = vPickList(); }
   else if (a === 'itpick') {
-    const have = new Set(db.songs.map(s => s.itunesId).filter(Boolean));
-    const r = (A.it || []).filter(x => !have.has(x.trackId))[+b.dataset.i]; if (!r) return;
-    const same = db.songs.find(s => s.itunesId === r.trackId);
+    const have = extKeys();
+    const r = (A.it || []).filter(x => !have.has(x.src + ':' + x.trackId))[+b.dataset.i]; if (!r) return;
+    const same = db.songs.find(s => (r.src === 'deezer' ? s.deezerId : s.itunesId) === r.trackId);
     if (same) { A[A.pick] = same.id; A.pq = ''; A.pick = A.pick === 'from' && !A.to ? 'to' : null; render(); return; }
-    A.reg = {title:r.title, artist:r.artist, bpm:'', itunesId:r.trackId, artwork:r.art}; render(); $('#rb')?.focus();
+    A.reg = {title:r.title, artist:r.artist, bpm:'', src:r.src, extId:r.trackId, artwork:r.art}; render(); $('#rb')?.focus();
   }
   else if (a === 'regcancel') { A.reg = null; render(); }
   else if (a === 'regsave') {
@@ -617,7 +625,7 @@ document.addEventListener('click', e => {
     if (!bpmOk(bpm)) { A.err = 'BPMは「174」か「108-130」の形で入力してください。'; render(); return; }
     const id = newId('songs');
     const data = {title, artist: R.artist.trim() || '不明', bpm, createdBy: ME, createdAt: Date.now()};
-    if (R.itunesId) data.itunesId = R.itunesId;
+    if (R.extId) data[R.src === 'deezer' ? 'deezerId' : 'itunesId'] = R.extId;
     if (R.artwork) data.artwork = R.artwork;
     db.songs.push({id, ...data});
     setDoc(doc(fs,'songs',id), data).catch(fail);
