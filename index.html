@@ -35,6 +35,9 @@ button{cursor:pointer}
 .num{font:800 20px 'M PLUS 1',sans-serif;color:var(--or);text-align:right}
 .empty{color:var(--sub);font-size:14px;padding:16px 0}
 .recent{background:var(--s2);border-radius:12px;padding:10px 14px;margin-top:8px}
+.fabs{position:fixed;right:16px;bottom:calc(20px + env(safe-area-inset-bottom));display:flex;gap:8px;align-items:center}
+.fabs .fab{position:static}
+.fab2{height:48px;padding:0 16px;border:1.5px solid var(--or);border-radius:24px;background:var(--bg);color:var(--or);font-weight:700;font-size:14px}
 .fab{position:fixed;right:16px;bottom:calc(20px + env(safe-area-inset-bottom));height:56px;padding:0 22px;border:0;border-radius:28px;background:var(--or);color:var(--bg);font-weight:700;box-shadow:0 8px 24px rgba(255,122,69,.35)}
 .foot{font-size:11px;color:var(--dim);padding:20px 16px}
 .foot button{background:none;border:0;color:var(--sub);text-decoration:underline;font-size:11px;padding:0}
@@ -217,7 +220,7 @@ function checkReady(){
 function refresh(){
   if (S.phase === 'name' && db.users[ME]) { S.phase = 'app'; render(); return; }
   if (S.phase !== 'app') return;
-  if (S.view === 'add' || S.view === 'settings' || S.bpmEdit) return;   // 入力中は画面を作り直さない
+  if (S.view === 'add' || S.view === 'addsong' || S.view === 'settings' || S.bpmEdit) return;   // 入力中は画面を作り直さない
   if (S.view === 'top' && document.activeElement && document.activeElement.id === 'q') { $('#results').innerHTML = vResults(); return; }
   if (S.view === 'tree' && !song(S.root)) { S.view = 'top'; }
   render();
@@ -291,13 +294,13 @@ function vTop(){
       </button>`).join('')}
   </div>
   <div class="foot">つなぎ ${db.trans.filter(live).length}件 ・ 曲 ${db.songs.length}曲 ・ <button data-act="logout">ログアウト</button></div>
-  <button class="fab" data-act="add">＋ つなぎを記録</button>`;
+  <div class="fabs"><button class="fab2" data-act="addsong">＋ 曲だけ追加</button><button class="fab" data-act="add">＋ つなぎを記録</button></div>`;
 }
 function vResults(){
-  if (!db.songs.length) return `<p class="empty">まだ曲がありません。右下の「つなぎを記録」から、最初のつなぎと曲を登録してください。</p>`;
+  if (!db.songs.length) return `<p class="empty">まだ曲がありません。右下の「曲だけ追加」か「つなぎを記録」から登録してください。</p>`;
   const q = norm(S.q);
   const list = q ? db.songs.filter(s => norm(s.title).includes(q) || norm(s.artist).includes(q)) : db.songs;
-  if (!list.length) return `<p class="empty">見つかりませんでした。右下の「つなぎを記録」から曲を登録できます。</p>`;
+  if (!list.length) return `<p class="empty">見つかりませんでした。右下の「曲だけ追加」から登録できます。</p>`;
   return `<p class="lbl sec" style="margin-top:14px">${q ? `検索結果 ${list.length}曲` : 'すべての曲'}</p>` + list.slice(0,50).map(s => {
     const n = db.trans.filter(t => t.from === s.id && live(t)).length;
     return `<button class="card" data-act="root" data-song="${esc(s.id)}">
@@ -528,6 +531,20 @@ function vAdd(){
     <div class="sec"><button class="save" data-act="save" ${(A.from || pendingReg(A,'from')) && (A.to || pendingReg(A,'to')) ? '' : 'disabled'}>保存する</button></div>
   </div>`;
 }
+function vAddSong(){
+  const A = S.add;
+  return `
+  <div class="hd">
+    <button class="ib" data-act="cancel" aria-label="閉じる"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#f2f0f5" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <h1 style="font-size:22px">曲を追加</h1>
+  </div>
+  <div class="pad">
+    <p class="s" style="margin:0 0 8px">つなぎを書かずに、曲だけを登録します。登録した曲は、検索やつなぎの記録ですぐ選べるようになります。</p>
+    ${A.done ? `<div class="warn" style="background:#132a28;border-color:var(--tll)">「${esc(A.done)}」を追加しました。続けて追加できます。</div>` : ''}
+    ${vPicker()}
+    ${A.err ? `<p class="err">${esc(A.err)}</p>` : ''}
+  </div>`;
+}
 function vPicker(){
   const A = S.add;
   if (A.reg) return vRegister();
@@ -647,7 +664,7 @@ function render(){
     : S.phase === 'name' ? vName()
     : S.phase === 'loading' ? `<div class="hd"><h1>MixTree</h1></div><p class="pad s">読み込み中…</p>`
     : S.phase === 'banned' ? `<div class="login"><h1 style="font-size:32px">利用停止中</h1><p class="s" style="font-size:14px;margin:0">このアカウントは管理者により利用停止されています。</p><div class="foot" style="padding:0"><button data-act="logout">ログアウト</button></div></div>`
-    : S.view === 'tree' && song(S.root) ? vTree() : S.view === 'add' ? vAdd()
+    : S.view === 'tree' && song(S.root) ? vTree() : S.view === 'add' ? vAdd() : S.view === 'addsong' ? vAddSong()
     : S.view === 'user' ? vUser() : S.view === 'settings' ? vSettings() : vTop();
   app.innerHTML = body + (S.msg && S.phase === 'app' ? `<div class="toast" role="alert">${esc(S.msg)}</div>` : '');
 }
@@ -726,6 +743,7 @@ document.addEventListener('click', e => {
     render();
   }
   else if (a === 'add') { S.add = newAdd(S.view === 'tree' ? S.root : null); S.view = 'add'; S.bpmEdit = false; render(); window.scrollTo(0,0); }
+  else if (a === 'addsong') { S.add = newAdd(null); S.add.pick = 'from'; S.add.done = ''; S.view = 'addsong'; render(); window.scrollTo(0,0); $('#pq')?.focus(); }
   else if (a === 'cancel') { S.view = S.root && song(S.root) ? 'tree' : 'top'; render(); }
   else if (a === 'pickslot') {
     const k = b.dataset.v; stash(A);
@@ -734,6 +752,10 @@ document.addEventListener('click', e => {
     if (A.pick && !A.reg && A.pq.trim()) searchItunes(true);
     render(); if (!A.reg) $('#pq')?.focus();
   }
+  else if (a === 'choose' && S.view === 'addsong') {
+    const sg = song(b.dataset.song); A.reg = null; A.pq = '';
+    A.done = ''; A.err = sg ? `「${sg.title}」はすでに登録されています。` : ''; render(); $('#pq')?.focus();
+  }
   else if (a === 'choose') { A[A.pick] = b.dataset.song; A.draft[A.pick] = null; A.reg = null; A.pq = ''; A.pick = A.pick === 'from' && !A.to ? 'to' : null; if (A.pick) unstash(A, A.pick); A.err = ''; render(); }
   else if (a === 'regstart') { A.reg = {title:A.pq.trim(), artist:'', bpm:''}; render(); $('#ra')?.focus(); }
   else if (a === 'itretry') { S.add.itErr = ''; S.add.itq = ''; searchItunes(true); $('#plist').innerHTML = vPickList(); }
@@ -741,10 +763,17 @@ document.addEventListener('click', e => {
     const have = extKeys();
     const r = (A.it || []).filter(x => !have.has(x.src + ':' + x.trackId))[+b.dataset.i]; if (!r) return;
     const same = db.songs.find(s => (r.src === 'deezer' ? s.deezerId : s.itunesId) === r.trackId);
+    if (same && S.view === 'addsong') { A.pq = ''; A.done = ''; A.err = `「${same.title}」はすでに登録されています。`; render(); return; }
     if (same) { A[A.pick] = same.id; A.pq = ''; A.pick = A.pick === 'from' && !A.to ? 'to' : null; render(); return; }
     A.reg = {title:r.title, artist:r.artist, bpm:'', src:r.src, extId:r.trackId, artwork:r.art}; render(); $('#rb')?.focus();
   }
   else if (a === 'regcancel') { A.reg = null; render(); }
+  else if (a === 'regsave' && S.view === 'addsong') {
+    const r = createSong(A.reg);
+    if (r.err) { A.err = r.err; render(); return; }
+    A.done = A.reg.title.trim(); A.reg = null; A.pq = ''; A.err = ''; A.it = []; A.itq = '';
+    render(); $('#pq')?.focus();
+  }
   else if (a === 'regsave') {
     const r = createSong(A.reg);
     if (r.err) { A.err = r.err; render(); return; }
