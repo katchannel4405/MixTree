@@ -412,7 +412,23 @@ function vSettings(){
 
 /* ---------- add ---------- */
 const QUICK = ['1サビ終わり','2サビ終わり','ラスサビ前','イントロから','アウトロで','ブレイクで','エコーアウト','低音交換','フェード'];
-function newAdd(fromId){ return {from:fromId||null, to:null, pick:fromId?'to':'from', pq:'', reg:null, memo:'', rating:3, event:'', err:''}; }
+function newAdd(fromId){ return {from:fromId||null, to:null, pick:fromId?'to':'from', pq:'', reg:null, draft:{from:null, to:null}, memo:'', rating:3, event:'', err:''}; }
+// 選びかけ・登録しかけの曲を、別の欄に移っても残しておく
+function stash(A){ if (A.pick && (A.reg || A.pq.trim())) A.draft[A.pick] = {reg: A.reg, pq: A.pq}; }
+function unstash(A, k){ const d = A.draft[k]; A.reg = d ? d.reg : null; A.pq = d ? d.pq : ''; A.draft[k] = null; }
+const pendingReg = (A, k) => A.pick === k ? A.reg : (A.draft[k] && A.draft[k].reg);
+function createSong(R){
+  const title = (R.title || '').trim(), bpm = bpmClean(R.bpm);
+  if (!title) return {err:'曲名を入力してください。'};
+  if (!bpmOk(bpm)) return {err:'BPMは「174」か「108-130」の形で入力してください。'};
+  const id = newId('songs');
+  const data = {title, artist: (R.artist || '').trim() || '不明', bpm, createdBy: ME, createdAt: Date.now()};
+  if (R.extId) data[R.src === 'deezer' ? 'deezerId' : 'itunesId'] = R.extId;
+  if (R.artwork) data.artwork = R.artwork;
+  db.songs.push({id, ...data});
+  setDoc(doc(fs,'songs',id), data).catch(fail);
+  return {id};
+}
 function vAdd(){
   const A = S.add;
   const slot = (k, lab, c) => {
@@ -420,7 +436,10 @@ function vAdd(){
     return `<p class="lbl">${lab}</p>
       <button class="slot${A.pick===k?' on':''}" data-act="pickslot" data-v="${k}">
         <span class="dot" style="background:${c}"></span>
-        <span style="flex:1">${s ? `<span class="t" style="display:block">${esc(s.title)}</span><span class="s">${esc(s.artist)} ・ ${esc(bpmTxt(s.bpm))}</span>` : '<span class="s">タップして曲を選ぶ</span>'}</span>
+        <span style="flex:1">${s ? `<span class="t" style="display:block">${esc(s.title)}</span><span class="s">${esc(s.artist)} ・ ${esc(bpmTxt(s.bpm))}</span>`
+          : pendingReg(A, k) && A.pick !== k ? `<span class="t" style="display:block">${esc(pendingReg(A, k).title)}</span><span class="s" style="color:var(--tl)">未登録 ・ 保存するときに一緒に登録します</span>`
+          : A.draft[k] && A.pick !== k ? `<span class="s">「${esc(A.draft[k].pq)}」で検索中（タップで続き）</span>`
+          : '<span class="s">タップして曲を選ぶ</span>'}</span>
         <span class="s">${s?'変更':''}</span>
       </button>${A.pick===k ? vPicker() : ''}`;
   };
@@ -441,7 +460,7 @@ function vAdd(){
     <div class="sec"><p class="lbl">おすすめ度</p><div class="stars">${[1,2,3,4,5].map(i=>`<button data-act="rate" data-v="${i}" class="${i<=A.rating?'on':''}" aria-label="おすすめ度${i}">★</button>`).join('')}</div></div>
     <div class="sec"><label class="lbl" for="ev">使ったイベント（任意）</label><input id="ev" class="field" maxlength="100" value="${esc(A.event)}" placeholder="例：StellaRhythm vol.3"></div>
     ${A.err ? `<p class="err">${esc(A.err)}</p>` : ''}
-    <div class="sec"><button class="save" data-act="save" ${A.from&&A.to?'':'disabled'}>保存する</button></div>
+    <div class="sec"><button class="save" data-act="save" ${(A.from || pendingReg(A,'from')) && (A.to || pendingReg(A,'to')) ? '' : 'disabled'}>保存する</button></div>
   </div>`;
 }
 function vPicker(){
@@ -633,8 +652,14 @@ document.addEventListener('click', e => {
   }
   else if (a === 'add') { S.add = newAdd(S.view === 'tree' ? S.root : null); S.view = 'add'; S.bpmEdit = false; render(); window.scrollTo(0,0); }
   else if (a === 'cancel') { S.view = S.root && song(S.root) ? 'tree' : 'top'; render(); }
-  else if (a === 'pickslot') { A.pick = A.pick === b.dataset.v ? null : b.dataset.v; A.pq = ''; A.reg = null; render(); $('#pq')?.focus(); }
-  else if (a === 'choose') { A[A.pick] = b.dataset.song; A.reg = null; A.pq = ''; A.pick = A.pick === 'from' && !A.to ? 'to' : null; A.err = ''; render(); }
+  else if (a === 'pickslot') {
+    const k = b.dataset.v; stash(A);
+    if (A.pick === k) { A.pick = null; A.reg = null; A.pq = ''; }
+    else { A.pick = k; unstash(A, k); }
+    if (A.pick && !A.reg && A.pq.trim()) searchItunes(true);
+    render(); if (!A.reg) $('#pq')?.focus();
+  }
+  else if (a === 'choose') { A[A.pick] = b.dataset.song; A.draft[A.pick] = null; A.reg = null; A.pq = ''; A.pick = A.pick === 'from' && !A.to ? 'to' : null; if (A.pick) unstash(A, A.pick); A.err = ''; render(); }
   else if (a === 'regstart') { A.reg = {title:A.pq.trim(), artist:'', bpm:''}; render(); $('#ra')?.focus(); }
   else if (a === 'itretry') { S.add.itErr = ''; S.add.itq = ''; searchItunes(true); $('#plist').innerHTML = vPickList(); }
   else if (a === 'itpick') {
@@ -646,20 +671,23 @@ document.addEventListener('click', e => {
   }
   else if (a === 'regcancel') { A.reg = null; render(); }
   else if (a === 'regsave') {
-    const R = A.reg, title = R.title.trim(), bpm = bpmClean(R.bpm);
-    if (!title) { A.err = '曲名を入力してください。'; render(); return; }
-    if (!bpmOk(bpm)) { A.err = 'BPMは「174」か「108-130」の形で入力してください。'; render(); return; }
-    const id = newId('songs');
-    const data = {title, artist: R.artist.trim() || '不明', bpm, createdBy: ME, createdAt: Date.now()};
-    if (R.extId) data[R.src === 'deezer' ? 'deezerId' : 'itunesId'] = R.extId;
-    if (R.artwork) data.artwork = R.artwork;
-    db.songs.push({id, ...data});
-    setDoc(doc(fs,'songs',id), data).catch(fail);
-    A[A.pick] = id; A.reg = null; A.pq = ''; A.err = ''; A.pick = A.pick === 'from' && !A.to ? 'to' : null; render();
+    const r = createSong(A.reg);
+    if (r.err) { A.err = r.err; render(); return; }
+    A[A.pick] = r.id; A.draft[A.pick] = null; A.reg = null; A.pq = ''; A.err = '';
+    A.pick = A.pick === 'from' && !A.to ? 'to' : null; if (A.pick) unstash(A, A.pick); render();
   }
   else if (a === 'quick') { A.memo = (A.memo ? A.memo + (/[、。\s]$/.test(A.memo)?'':'、') : '') + b.dataset.v; render(); }
   else if (a === 'rate') { A.rating = +b.dataset.v; render(); }
   else if (a === 'save') {
+    // 登録しかけの曲があれば、ここで一緒に登録する
+    for (const k of ['from', 'to']) {
+      if (A[k]) continue;
+      const R = pendingReg(A, k);
+      if (!R) { A.err = (k === 'from' ? '前の曲' : '次の曲') + 'を選んでください。'; render(); return; }
+      const r = createSong(R);
+      if (r.err) { A.err = (k === 'from' ? '前の曲：' : '次の曲：') + r.err; render(); return; }
+      A[k] = r.id; A.draft[k] = null; if (A.pick === k) { A.reg = null; A.pq = ''; A.pick = null; }
+    }
     if (!A.from || !A.to) return;
     if (A.from === A.to) { A.err = '前の曲と次の曲が同じです。'; render(); return; }
     const id = newId('trans');
