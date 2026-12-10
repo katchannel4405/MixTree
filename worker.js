@@ -130,6 +130,14 @@ async function attach(DB, trans) {
   return { songs: songs.map(songOut), users: users2 };
 }
 
+// つなぎごとの★の数（全ユーザー合計）
+async function starCounts(DB, ids) {
+  const rows = await inQuery(DB, 'SELECT trans_id, COUNT(*) AS n FROM stars WHERE trans_id IN (?IN) GROUP BY trans_id', ids);
+  const m = {};
+  rows.forEach(r => m[r.trans_id] = r.n);
+  return m;
+}
+
 /* ---------- API ---------- */
 async function api(request, env, url) {
   const DB = env.DB;
@@ -259,6 +267,7 @@ async function api(request, env, url) {
     const kids = {};
     kidsRows.forEach(t => (kids[t[col]] = kids[t[col]] || []).push(transOut(t)));
     const extra = await attach(DB, [...items, ...kidsRows]);
+    extra.starCounts = await starCounts(DB, [...items, ...kidsRows].map(t => t.id));
     const rootSong = await DB.prepare(`SELECT ${SONG_COLS} FROM songs WHERE id = ?`).bind(id).first();
     return { root: rootSong ? songOut(rootSong) : null, items: items.map(transOut), kids, counts, ...extra };
   }
@@ -289,6 +298,7 @@ async function api(request, env, url) {
       ...sg.map(x => ({ type: 'song', at: x.created_at || 0, by: x.created_by, song: x.id })),
     ].sort((a, b) => b.at - a.at).slice(0, LIM);
     const extra = await attach(DB, tr);
+    extra.starCounts = await starCounts(DB, tr.map(t => t.id));
     const more = await inQuery(DB, `SELECT ${SONG_COLS} FROM songs WHERE id IN (?IN)`, sg.map(x => x.id));
     extra.songs.push(...more.map(songOut));
     const creators = await inQuery(DB, 'SELECT id, name, color, x, photo, notify FROM users WHERE id IN (?IN)', sg.map(x => x.created_by).filter(Boolean));
