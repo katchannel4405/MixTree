@@ -118,13 +118,13 @@ const SONG_COLS = 'id, title, artist, bpm, artwork, itunes_id, deezer_id, trans_
 const songOut = s => ({ id: s.id, title: s.title, artist: s.artist || '', bpm: s.bpm || '', artwork: s.artwork || '',
   itunesId: s.itunes_id || null, deezerId: s.deezer_id || null, n: s.trans_out || 0, deleted: !!s.deleted, u: s.updated_at || 0 });
 const transOut = t => ({ id: t.id, from: t.from_id, to: t.to_id, memo: t.memo || '', rating: t.rating || 3, event: t.event || '', author: t.author, at: t.at || 0 });
-const userOut = u => ({ id: u.id, name: u.name, color: u.color || '#6b6675', x: u.x || '', photo: u.photo || '' });
+const userOut = u => ({ id: u.id, name: u.name, color: u.color || '#6b6675', x: u.x || '', photo: u.photo || '', notify: u.notify !== 0 });
 
 async function attach(DB, trans) {
   const songIds = trans.flatMap(t => [t.from_id, t.to_id]);
   const authors = trans.map(t => t.author);
   const songs = await inQuery(DB, `SELECT ${SONG_COLS} FROM songs WHERE id IN (?IN)`, songIds);
-  const users = await inQuery(DB, 'SELECT id, name, color, x, photo FROM users WHERE id IN (?IN)', authors);
+  const users = await inQuery(DB, 'SELECT id, name, color, x, photo, notify FROM users WHERE id IN (?IN)', authors);
   const users2 = {};
   users.forEach(u => users2[u.id] = userOut(u));
   return { songs: songs.map(songOut), users: users2 };
@@ -151,8 +151,15 @@ async function api(request, env, url) {
     if (me.banned_at) return { uid, profile: userOut(me), admin: false, banned: true, follows: [], stars: [] };
     const f = await DB.prepare('SELECT target FROM follows WHERE uid = ?').bind(uid).all();
     const s = await DB.prepare('SELECT trans_id FROM stars WHERE uid = ?').bind(uid).all();
+    const h = await DB.prepare('SELECT trans_id FROM hides WHERE uid = ?').bind(uid).all();
+    const m = await DB.prepare('SELECT song_id, into_id FROM merges WHERE uid = ?').bind(uid).all();
+    const n = await DB.prepare('SELECT COUNT(*) AS n FROM notifs WHERE uid = ? AND read = 0').bind(uid).first();
+    const merges = {};
+    (m.results || []).forEach(r => merges[r.song_id] = r.into_id);
     return { uid, profile: userOut(me), admin: isAdmin, banned: false,
-      follows: (f.results || []).map(r => r.target), stars: (s.results || []).map(r => r.trans_id) };
+      settings: { notify: me.notify !== 0, followersPublic: me.followers_public !== 0 },
+      follows: (f.results || []).map(r => r.target), stars: (s.results || []).map(r => r.trans_id),
+      hides: (h.results || []).map(r => r.trans_id), merges, unread: n ? n.n : 0 };
   }
   if (me && me.banned_at) fail(403, 'banned');
 
@@ -162,10 +169,11 @@ async function api(request, env, url) {
     if (!X_RE.test(x)) fail(400, 'bad_x');
     if (photo && !PHOTO_RE.test(photo)) fail(400, 'bad_photo');
     const color = me && me.color || COLORS[Math.floor(Math.random() * COLORS.length)];
-    await DB.prepare(`INSERT INTO users (id, name, color, x, photo, created_at) VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET name = excluded.name, x = excluded.x, photo = excluded.photo`)
-      .bind(uid, name, color, x, photo, now()).run();
-    return { ok: true, profile: { id: uid, name, color, x, photo } };
+    const notify = body.notify === false ? 0 : 1, fpub = body.followersPublic === false ? 0 : 1;
+    await DB.prepare(`INSERT INTO users (id, name, color, x, photo, created_at, notify, followers_public) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET name = excluded.name, x = excluded.x, photo = excluded.photo, notify = excluded.notify, followers_public = excluded.followers_public`)
+      .bind(uid, name, color, x, photo, now(), notify, fpub).run();
+    return { ok: true, profile: { id: uid, name, color, x, photo, notify: !!notify }, settings: { notify: !!notify, followersPublic: !!fpub } };
   }
   if (!me) fail(403, 'profile_required');
 
@@ -218,6 +226,8 @@ async function api(request, env, url) {
   // 樹形図：ある曲からのつなぎと、その一手先
   if (seg[0] === 'tree' && method === 'GET') {
     const id = checkId(seg[1]);
+    const group = [id, ...(url.searchParams.get('also') || '').split(',').filter(Boolean).slice(0, 20).map(checkId)];
+    const gph = group.map(() => '?').join(',');
     const dir = url.searchParams.get('dir') === 'prev' ? 'prev' : 'next';
     const mode = ['follow', 'mine'].includes(url.searchParams.get('mode')) ? url.searchParams.get('mode') : 'all';
     let authors = null;
@@ -237,8 +247,8 @@ async function api(request, env, url) {
       }
       return out;
     };
-    const items = await byAuthor(`SELECT * FROM trans WHERE ${col} = ?{A} ORDER BY at DESC LIMIT 300`, [id]);
-    const cnt = async c => (await byAuthor(`SELECT COUNT(*) AS n FROM trans WHERE ${c} = ?{A}`, [id])).reduce((a, r) => a + r.n, 0);
+    const items = await byAuthor(`SELECT * FROM trans WHERE ${col} IN (${gph}){A} ORDER BY at DESC LIMIT 300`, group);
+    const cnt = async c => (await byAuthor(`SELECT COUNT(*) AS n FROM trans WHERE ${c} IN (${gph}){A}`, group)).reduce((a, r) => a + r.n, 0);
     const counts = { next: await cnt('from_id'), prev: await cnt('to_id') };
     const children = [...new Set(items.map(t => t[other]))];
     let kidsRows = [];
@@ -268,6 +278,11 @@ async function api(request, env, url) {
     const c = await DB.prepare('SELECT COUNT(*) AS n FROM trans WHERE author = ?').bind(id).first();
     const rows = r.results || [];
     const out = { profile: userOut(u), count: c ? c.n : 0, items: rows.map(transOut), ...(await attach(DB, rows)) };
+    if (u.followers_public !== 0 || id === uid || isAdmin) {
+      const fc = await DB.prepare('SELECT COUNT(*) AS n FROM follows WHERE target = ?').bind(id).first();
+      out.followers = fc ? fc.n : 0;
+      out.followersHidden = u.followers_public === 0;
+    }
     if (isAdmin) out.admin = { bannedAt: u.banned_at || null, plan: u.banned_at ? null : await banPlan(DB, id) };
     return out;
   }
@@ -286,6 +301,26 @@ async function api(request, env, url) {
     ]);
     return { ok: true };
   }
+  if (seg[0] === 'trans' && seg[1] && seg[2] === 'edit' && method === 'POST') {
+    const id = checkId(seg[1]);
+    const t = await DB.prepare('SELECT * FROM trans WHERE id = ?').bind(id).first();
+    if (!t) fail(404, 'not_found');
+    if (t.author !== uid) fail(403, 'forbidden');
+    const memo = str(body.memo, 300), event = str(body.event, 100);
+    const rating = Math.min(5, Math.max(1, Math.round(Number(body.rating) || 3)));
+    const st = [DB.prepare('UPDATE trans SET memo = ?, rating = ?, event = ? WHERE id = ?').bind(memo, rating, event, id)];
+    // 指摘の通知から編集したときだけ、指摘した人に「修正されました」と知らせる
+    if (body.notifId) {
+      const nt = await DB.prepare("SELECT * FROM notifs WHERE id = ? AND uid = ? AND kind = 'report' AND trans_id = ?").bind(checkId(body.notifId), uid, id).first();
+      if (nt) {
+        st.push(DB.prepare("UPDATE notifs SET done = 'edited', read = 1 WHERE id = ?").bind(nt.id));
+        if (nt.reporter) st.push(DB.prepare("INSERT INTO notifs (id, uid, kind, trans_id, from_uid, reporter, memo, at) VALUES (?, ?, 'fixed', ?, NULL, NULL, ?, ?)")
+          .bind(crypto.randomUUID().replace(/-/g, ''), nt.reporter, id, memo, now()));
+      }
+    }
+    await DB.batch(st);
+    return { ok: true };
+  }
   if (seg[0] === 'trans' && seg[1] && method === 'DELETE') {
     const id = checkId(seg[1]);
     const t = await DB.prepare('SELECT * FROM trans WHERE id = ?').bind(id).first();
@@ -294,7 +329,81 @@ async function api(request, env, url) {
     await DB.batch([
       DB.prepare('DELETE FROM trans WHERE id = ?').bind(id),
       DB.prepare('DELETE FROM stars WHERE trans_id = ?').bind(id),
+      DB.prepare('DELETE FROM hides WHERE trans_id = ?').bind(id),
+      DB.prepare('DELETE FROM notifs WHERE trans_id = ?').bind(id),
       DB.prepare('UPDATE songs SET trans_out = MAX(trans_out - 1, 0), updated_at = ? WHERE id = ?').bind(now(), t.from_id),
+    ]);
+    return { ok: true };
+  }
+
+  // 非表示（自分の画面でだけ隠す）と、記録者への通知
+  if (path === '/hides' && method === 'POST') {
+    const id = checkId(body.transId);
+    if (!body.on) { await DB.prepare('DELETE FROM hides WHERE uid = ? AND trans_id = ?').bind(uid, id).run(); return { ok: true }; }
+    const t = await DB.prepare('SELECT * FROM trans WHERE id = ?').bind(id).first();
+    if (!t) fail(404, 'not_found');
+    if (t.author === uid) fail(400, 'own');
+    const reason = str(body.reason, 300);
+    const st = [
+      DB.prepare('INSERT OR REPLACE INTO hides (uid, trans_id, reason, at) VALUES (?, ?, ?, ?)').bind(uid, id, reason, now()),
+      DB.prepare('DELETE FROM stars WHERE uid = ? AND trans_id = ?').bind(uid, id),
+    ];
+    let notified = false;
+    if (reason && (body.notify === 'anon' || body.notify === 'named')) {
+      const a = await DB.prepare('SELECT notify, banned_at FROM users WHERE id = ?').bind(t.author).first();
+      if (a && a.notify !== 0 && !a.banned_at) {
+        st.push(DB.prepare("INSERT INTO notifs (id, uid, kind, trans_id, from_uid, reporter, memo, at) VALUES (?, ?, 'report', ?, ?, ?, ?, ?)")
+          .bind(crypto.randomUUID().replace(/-/g, ''), t.author, id, body.notify === 'named' ? uid : null, uid, reason, now()));
+        notified = true;
+      }
+    }
+    await DB.batch(st);
+    return { ok: true, notified };
+  }
+  if (path === '/hides' && method === 'GET') {
+    const r = await DB.prepare('SELECT h.reason, h.at AS hidden_at, t.* FROM hides h JOIN trans t ON t.id = h.trans_id WHERE h.uid = ? ORDER BY h.at DESC LIMIT 500').bind(uid).all();
+    const rows = r.results || [];
+    return { items: rows.map(x => ({ ...transOut(x), reason: x.reason || '', hiddenAt: x.hidden_at })), ...(await attach(DB, rows)) };
+  }
+
+  // 通知
+  if (path === '/notifs' && method === 'GET') {
+    const r = await DB.prepare('SELECT n.*, t.from_id, t.to_id, t.memo AS t_memo, t.rating, t.event, t.author, t.at AS t_at FROM notifs n LEFT JOIN trans t ON t.id = n.trans_id WHERE n.uid = ? ORDER BY n.at DESC LIMIT 100').bind(uid).all();
+    const rows = r.results || [];
+    const transRows = rows.filter(x => x.from_id).map(x => ({ id: x.trans_id, from_id: x.from_id, to_id: x.to_id, memo: x.t_memo, rating: x.rating, event: x.event, author: x.author, at: x.t_at }));
+    const extra = await attach(DB, transRows);
+    const senders = await inQuery(DB, 'SELECT id, name, color, x, photo, notify FROM users WHERE id IN (?IN)', rows.map(x => x.from_uid).filter(Boolean));
+    senders.forEach(u => extra.users[u.id] = userOut(u));
+    const hidden = new Set(((await DB.prepare('SELECT trans_id FROM hides WHERE uid = ?').bind(uid).all()).results || []).map(x => x.trans_id));
+    return { items: rows.map(x => ({ id: x.id, kind: x.kind, memo: x.memo || '', from: x.from_uid || null, at: x.at, read: !!x.read, done: x.done || '',
+      trans: x.from_id ? transOut({ id: x.trans_id, from_id: x.from_id, to_id: x.to_id, memo: x.t_memo, rating: x.rating, event: x.event, author: x.author, at: x.t_at }) : null,
+      hidden: hidden.has(x.trans_id) })), ...extra };
+  }
+  if (path === '/notifs/read' && method === 'POST') {
+    await DB.prepare('UPDATE notifs SET read = 1 WHERE uid = ? AND read = 0').bind(uid).run();
+    return { ok: true };
+  }
+  if (seg[0] === 'notifs' && seg[1] && seg[2] === 'done' && method === 'POST') {
+    const done = ['ignored', 'deleted'].includes(body.done) ? body.done : 'ignored';
+    await DB.prepare('UPDATE notifs SET done = ?, read = 1 WHERE id = ? AND uid = ?').bind(done, checkId(seg[1]), uid).run();
+    return { ok: true };
+  }
+
+  // 曲の個人統合（自分の画面でだけ、複数の曲を1曲として扱う）
+  if (path === '/merges' && method === 'POST') {
+    const song = checkId(body.songId);
+    if (!body.on) { await DB.prepare('DELETE FROM merges WHERE uid = ? AND song_id = ?').bind(uid, song).run(); return { ok: true }; }
+    let into = checkId(body.into);
+    const up = await DB.prepare('SELECT into_id FROM merges WHERE uid = ? AND song_id = ?').bind(uid, into).first();
+    if (up) into = up.into_id;                 // まとめ先がすでに誰かの仲間なら、その代表にまとめる
+    if (song === into) fail(400, 'same_song');
+    const cnt = await DB.prepare('SELECT COUNT(*) AS n FROM merges WHERE uid = ?').bind(uid).first();
+    if (cnt && cnt.n >= 2000) fail(400, 'too_many');
+    await DB.batch([
+      // まとめる曲が代表になっていた場合は、その仲間ごと新しい代表に移す
+      DB.prepare('UPDATE merges SET into_id = ? WHERE uid = ? AND into_id = ?').bind(into, uid, song),
+      DB.prepare('DELETE FROM merges WHERE uid = ? AND song_id = ?').bind(uid, into),
+      DB.prepare('INSERT OR REPLACE INTO merges (uid, song_id, into_id) VALUES (?, ?, ?)').bind(uid, song, into),
     ]);
     return { ok: true };
   }
@@ -329,6 +438,9 @@ async function api(request, env, url) {
         DB.prepare(`UPDATE songs SET trans_out = MAX(trans_out - (SELECT COUNT(*) FROM trans WHERE trans.from_id = songs.id AND trans.author = ?), 0), updated_at = ?
           WHERE id IN (SELECT from_id FROM trans WHERE author = ?)`).bind(id, t, id),
         DB.prepare('DELETE FROM stars WHERE trans_id IN (SELECT id FROM trans WHERE author = ?)').bind(id),
+        DB.prepare('DELETE FROM hides WHERE trans_id IN (SELECT id FROM trans WHERE author = ?) OR uid = ?').bind(id, id),
+        DB.prepare('DELETE FROM notifs WHERE trans_id IN (SELECT id FROM trans WHERE author = ?) OR uid = ? OR reporter = ?').bind(id, id, id),
+        DB.prepare('DELETE FROM merges WHERE uid = ?').bind(id),
         DB.prepare('DELETE FROM trans WHERE author = ?').bind(id),
         // 他の人のつなぎで使われていない、この人が登録した曲を消す
         DB.prepare(`UPDATE songs SET deleted = 1, itunes_id = NULL, deezer_id = NULL, updated_at = ?
