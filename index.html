@@ -87,6 +87,15 @@ button{cursor:pointer}
 .gc .row{display:flex;align-items:center;gap:8px}
 .gc .go{flex:none;min-height:36px;padding:0 10px;font-size:12px}
 .bar{position:fixed;left:0;right:0;bottom:calc(57px + env(safe-area-inset-bottom));z-index:19;background:rgba(18,17,22,.94);backdrop-filter:blur(8px);border-top:1px solid #24222b;padding:10px 16px}
+.ftabs{position:sticky;top:0;z-index:5;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));background:rgba(18,17,22,.96);backdrop-filter:blur(10px);border-bottom:1px solid #24222b;margin-top:12px}
+.ftabs button{height:48px;border:0;background:none;color:var(--sub);font-weight:700;font-size:14px;position:relative}
+.ftabs button[aria-selected=true]{color:var(--ink)}
+.ftabs button[aria-selected=true]::after{content:"";position:absolute;left:30%;right:30%;bottom:0;height:3px;border-radius:2px;background:var(--or)}
+.post{display:flex;align-items:flex-start;gap:10px;padding:12px 16px;border-bottom:1px solid #24222b}
+.post .body{flex:1;min-width:0}
+.post .head{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;font-size:14px}
+.post .when{font-size:12px;color:var(--dim)}
+.post .card{margin-top:6px;padding:10px 12px}
 .radio{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 10px;border-radius:10px;background:var(--s2);margin-top:6px;font-size:14px}
 .radio input{width:20px;height:20px;accent-color:var(--or)}
 .pill{display:inline-block;font-size:11px;padding:2px 8px;border-radius:10px;background:#2a2732;color:#e4e0ea;margin-left:6px;font-weight:400}
@@ -157,7 +166,7 @@ const COLORS = ['#ff7a45','#5ad1c8','#8f86ff','#f2c14e','#ff8fb1','#7fd67a'];
 let ME = null, authUser = null;
 const db = {users:{}, follows:[], songs:[], starred:[], bans:[], hidden:new Set(), merges:{}};
 let songIndex = new Map();
-const S = {phase:'loading', view:'top', q:'', root:null, hist:[], dir:'next', mode:'all', open:null, confirm:null, add:null, bpmEdit:false, msg:'', nameDraft:'', uid:null, backTo:'top', set:null, admin:false, banAsk:null, bulk:null, tree:null, recent:null, udata:null, unread:0, settings:{notify:true, followersPublic:true}, edit:null, hide:null, notifs:null, hides:null, mergeQ:''};
+const S = {phase:'loading', view:'top', q:'', root:null, hist:[], dir:'next', mode:'all', open:null, confirm:null, add:null, bpmEdit:false, msg:'', nameDraft:'', uid:null, backTo:'top', set:null, admin:false, banAsk:null, bulk:null, tree:null, recent:null, udata:null, unread:0, settings:{notify:true, followersPublic:true}, edit:null, hide:null, notifs:null, hides:null, mergeQ:'', feedTab:'all', feed:{all:null, follow:null}, feedOpen:{}};
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -236,9 +245,19 @@ document.addEventListener('visibilitychange', () => {
   refreshMe().then(() => { if (!['add','addsong','bulk','settings','merge'].includes(S.view) && !S.bpmEdit && !S.edit && !S.hide) render(); });
   syncSongs().then(() => { if (S.view === 'top') loadRecent(); else if (S.view === 'tree' && !S.bpmEdit) loadTree(); }).catch(() => {});
 });
-async function loadRecent(){
-  try { const d = await call('GET', '/recent'); putSongs(d.songs || []); addUsers(d.users); S.recent = d.items || []; if (S.view === 'top' && document.activeElement?.id !== 'q') render(); } catch (e) { console.error(e); }
+async function loadFeed(more){
+  const tab = S.feedTab, cur = S.feed[tab];
+  if (more && (!cur || cur.done || cur.loading)) return;
+  if (more) { cur.loading = true; render(); }
+  try {
+    const d = await call('GET', `/feed?scope=${tab}${more ? '&before=' + cur.before : ''}`);
+    putSongs(d.songs || []); addUsers(d.users);
+    const items = more ? [...cur.items, ...(d.items || [])] : (d.items || []);
+    S.feed[tab] = {items, before: d.before, done: d.done, loading: false};
+    if (S.view === 'top' && document.activeElement?.id !== 'q') render();
+  } catch (e) { if (cur) cur.loading = false; fail(e); }
 }
+const loadRecent = () => loadFeed(false);
 let treeSeq = 0;
 async function loadTree(){
   const key = [S.root, S.dir, S.mode].join('|') + '|' + groupOf(S.root).length, seq = ++treeSeq;
@@ -300,31 +319,73 @@ function vName(){
     ${S.msg ? `<p class="err">${esc(S.msg)}</p>` : ''}
   </div>`;
 }
+function ago(t){
+  const d = (Date.now() - t) / 1000;
+  if (d < 60) return 'たった今';
+  if (d < 3600) return Math.floor(d / 60) + '分前';
+  if (d < 86400) return Math.floor(d / 3600) + '時間前';
+  if (d < 86400 * 7) return Math.floor(d / 86400) + '日前';
+  return new Date(t).toLocaleDateString('ja-JP', {month:'numeric', day:'numeric'});
+}
+// 同じ人が続けて登録した曲（一括追加など）は1つの投稿にまとめる
+function feedGroups(items){
+  const out = [];
+  for (const ev of items) {
+    if (ev.type === 'trans') { if (live(ev.trans) && !db.hidden.has(ev.trans.id)) out.push(ev); continue; }
+    if (!song(ev.song)) continue;
+    const last = out[out.length - 1];
+    if (last && last.type === 'songs' && last.by === ev.by && last.at - ev.at < 30 * 60e3) { last.songs.push(ev.song); last.at2 = ev.at; }
+    else out.push({type: 'songs', by: ev.by, at: ev.at, songs: [ev.song], key: ev.by + ':' + ev.at});
+  }
+  return out;
+}
+function vPost(ev){
+  const u = user(ev.by), whoBtn = `<button class="tap" data-act="user" data-uid="${esc(ev.by)}" style="font-weight:700">${esc(u.name)}</button>`;
+  if (ev.type === 'trans') {
+    const t = ev.trans, f = song(canon(t.from)) || song(t.from), to = song(canon(t.to)) || song(t.to);
+    return `<div class="post"><button class="tap" data-act="user" data-uid="${esc(ev.by)}">${av(u, 40)}</button><div class="body">
+      <div class="head">${whoBtn}<span class="s">がつなぎを記録</span><span class="when">・ ${esc(ago(ev.at))}</span></div>
+      <button class="card" data-act="root" data-song="${esc(t.from)}" style="display:block">
+        <div class="t" style="font-size:15px">${esc(f.title)} <span style="color:var(--or)">→</span> ${esc(to.title)}</div>
+        ${t.memo ? `<div class="memo">${esc(t.memo)}</div>` : ''}
+        <div class="s" style="margin-top:6px"><span style="color:var(--or)">${'★'.repeat(t.rating || 3)}</span>${t.event ? ' ・ ' + esc(t.event) : ''}</div>
+      </button></div></div>`;
+  }
+  const open = S.feedOpen[ev.key], shown = open ? ev.songs : ev.songs.slice(0, 3);
+  return `<div class="post"><button class="tap" data-act="user" data-uid="${esc(ev.by)}">${av(u, 40)}</button><div class="body">
+    <div class="head">${whoBtn}<span class="s">が${ev.songs.length > 1 ? ev.songs.length + '曲を' : '曲を'}登録</span><span class="when">・ ${esc(ago(ev.at))}</span></div>
+    ${shown.map(id => { const x = song(id); return `<button class="card" data-act="root" data-song="${esc(id)}">
+      ${x.artwork ? `<img class="sw" src="${esc(x.artwork)}" alt="" width="40" height="40" loading="lazy">` : `<span class="sw" style="background:${color(id)}">♪</span>`}
+      <span style="flex:1"><span class="t" style="display:block">${esc(x.title)}</span><span class="s">${esc(x.artist)} ・ ${esc(bpmTxt(x.bpm))}</span></span></button>`; }).join('')}
+    ${ev.songs.length > 3 ? `<button class="tap cnt" data-act="feedmore" data-k="${esc(ev.key)}" style="margin-top:8px;font-size:13px">${open ? '閉じる' : `ほか ${ev.songs.length - 3}曲を表示`}</button>` : ''}
+  </div></div>`;
+}
+function vFeed(){
+  const F = S.feed[S.feedTab];
+  if (!F) return '<p class="empty" style="padding:16px">読み込み中…</p>';
+  const list = feedGroups(F.items);
+  if (!list.length) return `<p class="empty" style="padding:16px">${S.feedTab === 'follow' ? 'フォロー中の人の投稿はまだありません。気になる人のユーザーページで「フォローする」を押すと、ここに表示されます。' : 'まだ投稿がありません。下の「記録」からつなぎを記録してみましょう。'}</p>`;
+  return list.map(vPost).join('') + (F.done ? '<p class="empty" style="padding:16px;text-align:center">これより前の投稿はありません</p>'
+    : `<div style="padding:12px 16px"><button class="del" data-act="feednext" style="width:100%" ${F.loading ? 'disabled' : ''}>${F.loading ? '読み込み中…' : 'もっと見る'}</button></div>`);
+}
 function vTop(){
-  const recent = (S.recent || []).filter(t => live(t) && !db.hidden.has(t.id)).slice(0,4);
-  const me = user(ME);
   return `
-  <div class="hd"><h1>MixTree</h1>
-    <button class="hbtn" data-act="user" data-uid="${esc(ME)}">${av(me)}マイページ</button>
-    <button class="hbtn" data-act="settings" aria-label="設定"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>設定</button>
-  </div>
+  <div class="hd"><h1>MixTree</h1></div>
   <div class="pad">
-    <label class="lbl" for="q">曲を検索</label>
     <div class="search">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ff7a45" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
-      <input id="q" type="search" autocomplete="off" placeholder="曲名・アーティスト" value="${esc(S.q)}">
+      <input id="q" type="search" autocomplete="off" placeholder="曲名・アーティストで検索" aria-label="曲を検索" value="${esc(S.q)}">
     </div>
     <div class="acts" style="margin:10px 0 0"><button class="del" data-act="addsong" style="flex:1">＋ 曲だけ追加</button><button class="del" data-act="bulk" style="flex:1">一括追加（PC向け）</button></div>
-    <div id="results">${vResults()}</div>
-    ${recent.length ? `<p class="lbl sec">最近記録されたつなぎ</p>` : ''}
-    ${recent.map(t=>`
-      <button class="recent card" style="display:block" data-act="root" data-song="${esc(t.from)}">
-        <div class="t" style="font-size:14px">${esc(song(t.from).title)} <span style="color:var(--or)">→</span> ${esc(song(t.to).title)}</div>
-        <div class="s" style="color:#c9c4d2;margin-top:2px">${esc(t.memo || '（メモなし）')} ・ ${esc(user(t.author).name)}</div>
-      </button>`).join('')}
   </div>
-  <div class="foot">つなぎ ${db.songs.reduce((a, s) => a + (s.n || 0), 0)}件 ・ 曲 ${db.songs.length}曲 ・ <button data-act="logout">ログアウト</button></div>
-`;
+  <div id="results">${S.q.trim() ? `<div class="pad">${vResults()}</div>` : ''}</div>
+  <div id="feedwrap" style="${S.q.trim() ? 'display:none' : ''}">
+    <div class="ftabs" role="tablist">
+      <button role="tab" data-act="feedtab" data-v="all" aria-selected="${S.feedTab === 'all'}">すべて</button>
+      <button role="tab" data-act="feedtab" data-v="follow" aria-selected="${S.feedTab === 'follow'}">フォロー中</button>
+    </div>
+    ${vFeed()}
+  </div>`;
 }
 function vResults(){
   if (!db.songs.length) return `<p class="empty">まだ曲がありません。「曲だけ追加」か、下の「記録」から登録してください。</p>`;
@@ -493,9 +554,6 @@ function vSettings(){
       <button class="slot" data-act="hiddenopen"><span style="flex:1"><span class="t" style="display:block">非表示にしたつなぎ</span><span class="s">${db.hidden.size}件 ・ ここから再表示できます</span></span><span class="s">›</span></button>
       <button class="slot" data-act="mergesopen" style="margin-top:8px"><span style="flex:1"><span class="t" style="display:block">まとめた曲</span><span class="s">${Object.keys(db.merges).length}曲 ・ ここから解除できます</span></span><span class="s">›</span></button>
     </div>
-    ${S.admin ? `<div class="sec"><p class="lbl">旧データの取り込み（管理者・1回だけ）</p>
-      <p class="s" style="margin:0 0 6px">以前の保存先（Firebase）にある曲・つなぎ・ユーザーを、新しい保存先に移します。何度押しても重複はしません。</p>
-      <button class="del" data-act="migrate" style="width:100%">旧データを取り込む</button>${S.migrateMsg ? `<p class="s" style="margin-top:6px">${esc(S.migrateMsg)}</p>` : ''}</div>` : ''}
     ${S.admin ? `<div class="sec"><p class="lbl">BANしたユーザー（管理者）</p>${db.bans.length ? db.bans.map(v => [v.id, v]).map(([id, v]) => `
       <div class="recent" style="display:flex;align-items:center;gap:8px"><span style="flex:1"><b>${esc(v.name || '名前不明')}</b><br><span class="s">${esc(new Date(v.at || 0).toLocaleDateString('ja-JP'))}</span></span>
       <button class="del" data-act="unban" data-uid="${esc(id)}">解除</button></div>`).join('') : '<p class="s">いません。</p>'}</div>` : ''}
@@ -952,6 +1010,9 @@ document.addEventListener('click', e => {
     }).catch(err => { b.disabled = false; S.msg = '保存できませんでした（' + (err.code || 'エラー') + '）'; render(); });
   }
   else if (a === 'root') { S.hist = []; goRoot(canon(b.dataset.song), false); }
+  else if (a === 'feedtab') { S.feedTab = b.dataset.v; render(); loadFeed(false); }
+  else if (a === 'feednext') loadFeed(true);
+  else if (a === 'feedmore') { S.feedOpen[b.dataset.k] = !S.feedOpen[b.dataset.k]; render(); }
   else if (a === 'tabhome') { S.view = 'top'; S.edit = null; S.hide = null; render(); window.scrollTo(0,0); loadRecent(); }
   else if (a === 'tabnotifs') { S.view = 'notifs'; S.edit = null; S.confirm = null; S.notifs = S.notifs || null; render(); window.scrollTo(0,0); loadNotifs(); }
   else if (a === 'hiddenopen') { S.backTo = 'settings'; S.view = 'hidden'; S.hides = null; render(); window.scrollTo(0,0); loadHides(); }
@@ -1006,7 +1067,7 @@ document.addEventListener('click', e => {
       .then(() => call('DELETE', '/trans/' + encodeURIComponent(tid))).then(() => { toast('削除しました。', 2500); syncSongs().catch(() => {}); loadNotifs(); }).catch(fail);
   }
   else if (a === 'user') { if (S.view !== 'user') S.backTo = S.view; S.uid = b.dataset.uid; S.view = 'user'; window.scrollTo(0,0); loadUser(S.uid); }
-  else if (a === 'settings') { S.backTo = S.view; S.set = {name: user(ME).name || '', x: user(ME).x || '', photo: !!user(ME).photo, notify: S.settings.notify, followersPublic: S.settings.followersPublic, err:''}; S.migrateMsg = ''; S.view = 'settings'; render(); window.scrollTo(0,0); if (S.admin) loadBans(); }
+  else if (a === 'settings') { S.backTo = S.view; S.set = {name: user(ME).name || '', x: user(ME).x || '', photo: !!user(ME).photo, notify: S.settings.notify, followersPublic: S.settings.followersPublic, err:''}; S.view = 'settings'; render(); window.scrollTo(0,0); if (S.admin) loadBans(); }
   else if (a === 'uback') {
     if (['hidden','merges'].includes(S.view)) { S.view = 'settings'; S.set = S.set || {name: user(ME).name || '', x: user(ME).x || '', photo: !!user(ME).photo, notify: S.settings.notify, followersPublic: S.settings.followersPublic, err:''}; render(); return; }
     S.view = S.backTo === 'tree' && song(S.root) ? 'tree' : 'top'; render(); if (S.view === 'tree') loadTree(); else loadRecent();
@@ -1024,7 +1085,6 @@ document.addEventListener('click', e => {
     if (!S.admin) return; const uid = b.dataset.uid;
     call('POST', '/admin/unban', {uid}).then(() => { toast('BANを解除しました。'); if (S.view === 'user') loadUser(uid); else loadBans(); }).catch(fail);
   }
-  else if (a === 'migrate') { if (S.admin) migrate(b); }
   else if (a === 'copyid') { navigator.clipboard && navigator.clipboard.writeText(ME).then(() => { b.textContent = 'コピーしました'; }).catch(() => {}); }
   else if (a === 'follow') {
     const id = b.dataset.uid, on = db.follows.includes(id);
@@ -1175,21 +1235,6 @@ async function saveTrans(b){
     } catch (e) { return stop('保存できませんでした（' + (e.code || 'エラー') + '）。'); }
     S.hist = []; S.dir = 'next'; goRoot(A.from, false); syncSongs().catch(() => {});
 }
-async function migrate(b){
-  b.disabled = true; S.migrateMsg = '旧データを読み込み中…'; render();
-  try {
-    const F = await import('https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js');
-    const fsx = F.getFirestore(fb);
-    const get = async name => (await F.getDocs(F.collection(fsx, name))).docs.map(d => ({id: d.id, ...d.data()}));
-    const users = await get('users'), songs = await get('songs'), trans = await get('trans');
-    S.migrateMsg = `ユーザー${users.length}人・曲${songs.length}曲・つなぎ${trans.length}件を移しています…`; render();
-    for (let i = 0; i < Math.max(songs.length, trans.length, users.length, 1); i += 300) {
-      await call('POST', '/admin/import', {users: users.slice(i, i + 300), songs: songs.slice(i, i + 300), trans: trans.slice(i, i + 300)});
-    }
-    await syncSongs();
-    S.migrateMsg = `取り込みました（ユーザー${users.length}人・曲${songs.length}曲・つなぎ${trans.length}件）。`; render();
-  } catch (e) { console.error(e); S.migrateMsg = '取り込めませんでした（' + (e.code || e.message) + '）。'; render(); }
-}
 
 document.addEventListener('change', e => {
   const t = e.target;
@@ -1213,7 +1258,7 @@ document.addEventListener('submit', e => {
 });
 document.addEventListener('input', e => {
   const id = e.target.id, v = e.target.value, A = S.add;
-  if (id === 'q') { S.q = v; $('#results').innerHTML = vResults(); }
+  if (id === 'q') { S.q = v; $('#results').innerHTML = v.trim() ? `<div class="pad">${vResults()}</div>` : ''; $('#feedwrap').style.display = v.trim() ? 'none' : ''; }
   else if (id === 'nm') S.nameDraft = v;
   else if (id === 'sn') S.set.name = v;
   else if (id === 'sx') S.set.x = v;

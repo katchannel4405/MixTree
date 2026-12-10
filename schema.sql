@@ -36,6 +36,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS songs_deezer ON songs(deezer_id) WHERE deezer_
 CREATE INDEX IF NOT EXISTS songs_updated ON songs(updated_at);
 CREATE INDEX IF NOT EXISTS songs_created_by ON songs(created_by);
 CREATE INDEX IF NOT EXISTS songs_bpm_by ON songs(bpm_by);
+CREATE INDEX IF NOT EXISTS songs_created_at ON songs(deleted, created_at);
+CREATE INDEX IF NOT EXISTS songs_creator_at ON songs(created_by, created_at);
 
 CREATE TABLE IF NOT EXISTS trans (
   id TEXT PRIMARY KEY,

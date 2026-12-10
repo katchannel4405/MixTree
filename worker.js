@@ -263,6 +263,38 @@ async function api(request, env, url) {
     return { root: rootSong ? songOut(rootSong) : null, items: items.map(transOut), kids, counts, ...extra };
   }
 
+  // タイムライン：つなぎの記録と曲の登録を新しい順に混ぜて返す（scope=follow はフォロー中＋自分）
+  if (path === '/feed' && method === 'GET') {
+    const before = Number(url.searchParams.get('before')) || 9e15;
+    let authors = null;
+    if (url.searchParams.get('scope') === 'follow') {
+      const f = await DB.prepare('SELECT target FROM follows WHERE uid = ?').bind(uid).all();
+      authors = [uid, ...(f.results || []).map(r => r.target)];
+    }
+    const LIM = 40;
+    const pick = async (sql, col, binds) => {
+      if (!authors) return (await DB.prepare(sql.replace('{A}', '')).bind(...binds, LIM).all()).results || [];
+      const out = [];
+      for (let i = 0; i < authors.length; i += 80) {
+        const part = authors.slice(i, i + 80);
+        const q = sql.replace('{A}', ` AND ${col} IN (` + part.map(() => '?').join(',') + ')');
+        out.push(...((await DB.prepare(q).bind(...binds, ...part, LIM).all()).results || []));
+      }
+      return out;
+    };
+    const tr = await pick('SELECT * FROM trans WHERE at < ?{A} ORDER BY at DESC LIMIT ?', 'author', [before]);
+    const sg = await pick(`SELECT ${SONG_COLS}, created_by, created_at FROM songs WHERE deleted = 0 AND created_at < ?{A} ORDER BY created_at DESC LIMIT ?`, 'created_by', [before]);
+    const events = [
+      ...tr.map(t => ({ type: 'trans', at: t.at || 0, by: t.author, trans: transOut(t) })),
+      ...sg.map(x => ({ type: 'song', at: x.created_at || 0, by: x.created_by, song: x.id })),
+    ].sort((a, b) => b.at - a.at).slice(0, LIM);
+    const extra = await attach(DB, tr);
+    const more = await inQuery(DB, `SELECT ${SONG_COLS} FROM songs WHERE id IN (?IN)`, sg.map(x => x.id));
+    extra.songs.push(...more.map(songOut));
+    const creators = await inQuery(DB, 'SELECT id, name, color, x, photo, notify FROM users WHERE id IN (?IN)', sg.map(x => x.created_by).filter(Boolean));
+    creators.forEach(u => extra.users[u.id] = userOut(u));
+    return { items: events, before: events.length ? events[events.length - 1].at : 0, done: events.length < LIM, ...extra };
+  }
   if (path === '/recent' && method === 'GET') {
     const r = await DB.prepare('SELECT * FROM trans ORDER BY at DESC LIMIT 6').all();
     const rows = r.results || [];
