@@ -147,7 +147,7 @@ const COLORS = ['#ff7a45','#5ad1c8','#8f86ff','#f2c14e','#ff8fb1','#7fd67a'];
 let ME = null, authUser = null, unsubs = [];
 const db = {users:{}, follows:[], songs:[], trans:[], starred:[], bans:{}};
 const ready = {users:false, songs:false, trans:false, priv:false};
-const S = {phase:'loading', view:'top', q:'', root:null, hist:[], dir:'next', mode:'all', open:null, confirm:null, add:null, bpmEdit:false, msg:'', nameDraft:'', uid:null, backTo:'top', set:null, admin:false, banAsk:null};
+const S = {phase:'loading', view:'top', q:'', root:null, hist:[], dir:'next', mode:'all', open:null, confirm:null, add:null, bpmEdit:false, msg:'', nameDraft:'', uid:null, backTo:'top', set:null, admin:false, banAsk:null, bulk:null};
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -220,7 +220,7 @@ function checkReady(){
 function refresh(){
   if (S.phase === 'name' && db.users[ME]) { S.phase = 'app'; render(); return; }
   if (S.phase !== 'app') return;
-  if (S.view === 'add' || S.view === 'addsong' || S.view === 'settings' || S.bpmEdit) return;   // 入力中は画面を作り直さない
+  if (S.view === 'add' || S.view === 'addsong' || S.view === 'bulk' || S.view === 'settings' || S.bpmEdit) return;   // 入力中は画面を作り直さない
   if (S.view === 'top' && document.activeElement && document.activeElement.id === 'q') { $('#results').innerHTML = vResults(); return; }
   if (S.view === 'tree' && !song(S.root)) { S.view = 'top'; }
   render();
@@ -531,6 +531,126 @@ function vAdd(){
     <div class="sec"><button class="save" data-act="save" ${(A.from || pendingReg(A,'from')) && (A.to || pendingReg(A,'to')) ? '' : 'disabled'}>保存する</button></div>
   </div>`;
 }
+/* ---------- 一括追加（PC向け・iTunesに直接問い合わせる） ---------- */
+function jsonp(base, params){
+  return new Promise((resolve, reject) => {
+    const cb = '__it' + (++itSeq), sc = document.createElement('script');
+    const done = () => { window[cb] = () => {}; sc.remove(); clearTimeout(t); };
+    const t = setTimeout(() => { done(); reject(new Error('timeout')); }, 15000);
+    window[cb] = data => { done(); resolve(data); };
+    sc.onerror = () => { done(); reject(new Error('jsonp')); };
+    sc.src = base + '?' + new URLSearchParams({...params, callback: cb});
+    document.head.appendChild(sc);
+  });
+}
+const itSearch = (term, entity) => jsonp('https://itunes.apple.com/search', {term, country:'jp', media:'music', entity, limit:'30', lang:'ja_jp'});
+const itLookup = id => jsonp('https://itunes.apple.com/lookup', {id, country:'jp', entity:'song', limit:'200', lang:'ja_jp'});
+const toTrack = r => ({trackId: r.trackId, title: r.trackName, artist: r.artistName || '', album: r.collectionName || '',
+  disc: r.discNumber || 1, no: r.trackNumber || 0, art: /^https:\/\//.test(r.artworkUrl100 || '') ? r.artworkUrl100 : ''});
+const bulkErr = e => e && e.message === 'jsonp'
+  ? 'iTunesにつながりませんでした。iPhoneなどのスマホでは使えないので、PCのブラウザで開いてください。'
+  : 'iTunesの検索に失敗しました。少し待ってからもう一度試してください。';
+function newBulk(){ return {kind:'album', q:'', results:[], loading:false, err:'', open:null, tracks:[], checked:new Set(), cart:new Map(), step:'pick', dupOk:new Set(), msg:''}; }
+
+function bulkReview(){
+  const B = S.bulk, have = extKeys(), skip = [], fresh = [], dups = [];
+  const seen = [];   // 追加リストの中での重複も見る
+  for (const t of B.cart.values()) {
+    if (have.has('itunes:' + t.trackId)) { skip.push(t); continue; }
+    const nt = norm(t.title), na = norm(t.artist);
+    const sameArtist = a => { const x = norm(a); return x && na && (x === na || x.includes(na) || na.includes(x)); };
+    const hit = db.songs.find(s => norm(s.title) === nt && (sameArtist(s.artist) || !na))
+      || db.songs.find(s => similar(t.title).includes(s) && sameArtist(s.artist));
+    const inCart = seen.find(x => norm(x.title) === nt && sameArtist(x.artist));
+    if (hit) dups.push({t, with: `登録済み：${hit.title}（${hit.artist}）`});
+    else if (inCart) dups.push({t, with: `追加リスト内：${inCart.title}（${inCart.album}）`});
+    else fresh.push(t);
+    seen.push(t);
+  }
+  return {skip, fresh, dups};
+}
+async function bulkCommit(list){
+  const now = Date.now();
+  for (let i = 0; i < list.length; i += 400) {
+    const b = writeBatch(fs);
+    list.slice(i, i + 400).forEach((t, j) => {
+      const id = newId('songs');
+      const data = {title: t.title.slice(0,200), artist: (t.artist || '不明').slice(0,100), bpm:'', createdBy: ME, createdAt: now + i + j, itunesId: t.trackId};
+      if (t.art) data.artwork = t.art;
+      b.set(doc(fs,'songs',id), data);
+      db.songs.push({id, ...data});
+    });
+    await b.commit();
+  }
+}
+
+function vBulk(){
+  const B = S.bulk;
+  const head = `<div class="hd">
+    <button class="ib" data-act="bulkclose" aria-label="閉じる"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#f2f0f5" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <h1 style="font-size:22px">一括追加</h1><span class="s">PC向け</span></div>`;
+  if (B.step === 'review') return head + vBulkReview();
+  const have = extKeys();
+  let body = '';
+  if (B.open) {
+    const all = B.tracks.filter(t => !have.has('itunes:' + t.trackId));
+    body = `<button class="tap s" data-act="bulkback" style="padding:8px 0">← 検索結果に戻る</button>
+      <div style="display:flex;gap:12px;align-items:center;margin:4px 0 10px">
+        ${B.open.art ? `<img src="${esc(B.open.art)}" alt="" width="56" height="56" style="border-radius:8px">` : ''}
+        <div style="flex:1"><div class="t">${esc(B.open.name)}</div><div class="s">${esc(B.open.sub || '')}${B.open.type === 'artist' && B.tracks.length ? ' ・ ' + B.tracks.length + '曲' : ''}</div></div></div>
+      ${B.loading ? '<p class="empty">曲を読み込み中…</p>' : B.err ? `<p class="err">${esc(B.err)}</p>` : `
+      <div class="acts" style="margin:0 0 8px"><button class="del" data-act="bulkall">すべて選ぶ</button><button class="del" data-act="bulknone">すべて外す</button></div>
+      ${B.tracks.map(t => {
+        const reg = have.has('itunes:' + t.trackId), inCart = B.cart.has(t.trackId);
+        return `<label class="pi" style="display:flex;gap:10px;align-items:center;${reg?'opacity:.5':''}">
+          <input type="checkbox" data-bt="${t.trackId}" ${reg ? 'disabled' : B.checked.has(t.trackId) ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--or);flex:none">
+          <span style="flex:1"><b>${esc(t.title)}</b><br><span class="s">${esc(t.artist)}${B.open.type === 'artist' ? ' ・ ' + esc(t.album) : ''}</span></span>
+          <span class="s">${reg ? '登録済み' : inCart ? 'リスト済' : ''}</span></label>`;
+      }).join('')}
+      <div class="sec"><button class="save" data-act="bulkput" ${B.checked.size ? '' : 'disabled'}>選んだ ${B.checked.size}曲を追加リストに入れる</button></div>
+      ${all.length === 0 ? '<p class="s">この中の曲はすべて登録済みです。</p>' : ''}`}`;
+  } else {
+    body = `<p class="s" style="margin:0 0 8px">iTunesでアルバムやアーティストを探し、曲をまとめて「追加リスト」に入れます。いくつものアルバムから集めて、最後にまとめて登録できます。</p>
+      <div class="seg" role="group" aria-label="検索の種類" style="margin:0 0 8px">
+        <button data-act="bulkkind" data-v="album" aria-pressed="${B.kind==='album'}">アルバムで探す</button>
+        <button data-act="bulkkind" data-v="artist" aria-pressed="${B.kind==='artist'}">アーティストで探す</button>
+      </div>
+      <form id="bform" style="display:flex;gap:8px"><input id="bq" class="field" autocomplete="off" placeholder="${B.kind==='album' ? 'アルバム名・アーティスト名' : 'アーティスト名'}" value="${esc(B.q)}"><button class="rec" type="submit">検索</button></form>
+      ${B.loading ? '<p class="empty">検索中…</p>' : B.err ? `<p class="err">${esc(B.err)}</p>` : ''}
+      ${B.results.map((r, i) => `<button class="card" data-act="bulkopen" data-i="${i}">
+        ${r.art ? `<img class="sw" src="${esc(r.art)}" alt="" width="40" height="40" loading="lazy">` : `<span class="sw" style="background:${color(String(r.id))}">♪</span>`}
+        <span style="flex:1"><span class="t" style="display:block">${esc(r.name)}</span><span class="s">${esc(r.sub)}</span></span><span class="s">›</span></button>`).join('')}
+      ${!B.loading && !B.err && B.q && !B.results.length && B.searched ? '<p class="empty">見つかりませんでした。</p>' : ''}`;
+  }
+  return head + `<div class="pad">${B.msg ? `<div class="warn" style="background:#132a28;border-color:var(--tll)">${esc(B.msg)}</div>` : ''}${body}</div>
+    <div class="bar"><div>
+      <div class="back" style="display:flex;align-items:center">追加リスト：${B.cart.size}曲</div>
+      ${B.cart.size ? '<button class="del" data-act="bulkclear">空にする</button>' : ''}
+      <button class="rec" data-act="bulkreview" ${B.cart.size ? '' : 'disabled'}>確認して追加</button>
+    </div></div>`;
+}
+function vBulkReview(){
+  const B = S.bulk, R = bulkReview();
+  const n = R.fresh.length + R.dups.filter(d => B.dupOk.has(d.t.trackId)).length;
+  return `<div class="pad">
+    <p class="lbl">新しく追加する曲：${R.fresh.length}曲</p>
+    <details><summary class="s" style="cursor:pointer;padding:6px 0">一覧を見る</summary>
+      ${R.fresh.map(t => `<div class="s" style="padding:4px 0"><b style="color:var(--ink)">${esc(t.title)}</b> ・ ${esc(t.artist)}</div>`).join('') || '<p class="s">ありません。</p>'}
+    </details>
+    ${R.skip.length ? `<p class="s" style="margin-top:8px">すでに同じ曲が登録済みのため追加しない：${R.skip.length}曲</p>` : ''}
+    <p class="lbl sec">重複の可能性がある曲：${R.dups.length}曲</p>
+    ${R.dups.length ? `<p class="s" style="margin:0 0 6px">チェックした曲だけ追加します（最初は追加しない設定です）。</p>
+      <div class="acts" style="margin:0 0 6px"><button class="del" data-act="dupall">すべてチェック</button><button class="del" data-act="dupnone">すべて外す（一括キャンセル）</button></div>
+      ${R.dups.map(d => `<label class="pi" style="display:flex;gap:10px;align-items:center;background:var(--s2);margin-bottom:4px">
+        <input type="checkbox" data-dup="${d.t.trackId}" ${B.dupOk.has(d.t.trackId) ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--or);flex:none">
+        <span style="flex:1"><b>${esc(d.t.title)}</b> <span class="s">${esc(d.t.artist)} ・ ${esc(d.t.album)}</span><br><span class="s" style="color:#f2c14e">${esc(d.with)}</span></span></label>`).join('')}`
+      : '<p class="s">ありません。</p>'}
+    ${B.err ? `<p class="err">${esc(B.err)}</p>` : ''}
+    <div class="sec acts"><button class="del" data-act="bulkback2">戻る</button>
+      <button class="save" data-act="bulkgo" ${n ? '' : 'disabled'} style="flex:1">${n}曲を登録する</button></div>
+  </div>`;
+}
+
 function vAddSong(){
   const A = S.add;
   return `
@@ -540,6 +660,7 @@ function vAddSong(){
   </div>
   <div class="pad">
     <p class="s" style="margin:0 0 8px">つなぎを書かずに、曲だけを登録します。登録した曲は、検索やつなぎの記録ですぐ選べるようになります。</p>
+    <button class="slot" data-act="bulk" style="margin-bottom:10px"><span class="dot" style="background:var(--tl)"></span><span style="flex:1"><span class="t" style="display:block">一括追加モード（PC向け）</span><span class="s">iTunesのアルバムやアーティストの曲をまとめて登録</span></span><span class="s">›</span></button>
     ${A.done ? `<div class="warn" style="background:#132a28;border-color:var(--tll)">「${esc(A.done)}」を追加しました。続けて追加できます。</div>` : ''}
     ${vPicker()}
     ${A.err ? `<p class="err">${esc(A.err)}</p>` : ''}
@@ -664,7 +785,7 @@ function render(){
     : S.phase === 'name' ? vName()
     : S.phase === 'loading' ? `<div class="hd"><h1>MixTree</h1></div><p class="pad s">読み込み中…</p>`
     : S.phase === 'banned' ? `<div class="login"><h1 style="font-size:32px">利用停止中</h1><p class="s" style="font-size:14px;margin:0">このアカウントは管理者により利用停止されています。</p><div class="foot" style="padding:0"><button data-act="logout">ログアウト</button></div></div>`
-    : S.view === 'tree' && song(S.root) ? vTree() : S.view === 'add' ? vAdd() : S.view === 'addsong' ? vAddSong()
+    : S.view === 'tree' && song(S.root) ? vTree() : S.view === 'add' ? vAdd() : S.view === 'addsong' ? vAddSong() : S.view === 'bulk' ? vBulk()
     : S.view === 'user' ? vUser() : S.view === 'settings' ? vSettings() : vTop();
   app.innerHTML = body + (S.msg && S.phase === 'app' ? `<div class="toast" role="alert">${esc(S.msg)}</div>` : '');
 }
@@ -743,6 +864,43 @@ document.addEventListener('click', e => {
     render();
   }
   else if (a === 'add') { S.add = newAdd(S.view === 'tree' ? S.root : null); S.view = 'add'; S.bpmEdit = false; render(); window.scrollTo(0,0); }
+  else if (a === 'bulk') { S.bulk = S.bulk || newBulk(); S.bulk.step = 'pick'; S.bulk.msg = ''; S.view = 'bulk'; render(); window.scrollTo(0,0); $('#bq')?.focus(); }
+  else if (a === 'bulkclose') { S.view = 'top'; render(); }
+  else if (a === 'bulkkind') { S.bulk.kind = b.dataset.v; S.bulk.results = []; S.bulk.searched = false; S.bulk.err = ''; render(); $('#bq')?.focus(); }
+  else if (a === 'bulkopen') {
+    const B = S.bulk, r = B.results[+b.dataset.i]; if (!r) return;
+    B.open = r; B.tracks = []; B.checked = new Set(); B.loading = true; B.err = ''; B.msg = ''; render(); window.scrollTo(0,0);
+    itLookup(r.id).then(d => {
+      if (S.bulk.open !== r) return;
+      B.tracks = (d.results || []).filter(x => x.wrapperType === 'track' && x.kind === 'song' && x.trackId && x.trackName).map(toTrack)
+        .sort((x, y) => r.type === 'album' ? (x.disc - y.disc) || (x.no - y.no) : (x.album || '').localeCompare(y.album || '', 'ja') || (x.disc - y.disc) || (x.no - y.no));
+      const have = extKeys();
+      B.tracks.forEach(t => { if (!have.has('itunes:' + t.trackId) && !B.cart.has(t.trackId)) B.checked.add(t.trackId); });
+      B.loading = false; render();
+    }).catch(e => { B.loading = false; B.err = bulkErr(e); render(); });
+  }
+  else if (a === 'bulkback') { S.bulk.open = null; S.bulk.err = ''; render(); }
+  else if (a === 'bulkall') { const have = extKeys(); S.bulk.tracks.forEach(t => { if (!have.has('itunes:' + t.trackId)) S.bulk.checked.add(t.trackId); }); render(); }
+  else if (a === 'bulknone') { S.bulk.checked.clear(); render(); }
+  else if (a === 'bulkput') {
+    const B = S.bulk; let n = 0;
+    B.tracks.forEach(t => { if (B.checked.has(t.trackId) && !B.cart.has(t.trackId)) { B.cart.set(t.trackId, t); n++; } });
+    B.msg = `${n}曲を追加リストに入れました。ほかのアルバムも探せます。`; B.open = null; B.checked = new Set(); render(); window.scrollTo(0,0);
+  }
+  else if (a === 'bulkclear') { S.bulk.cart.clear(); S.bulk.msg = ''; render(); }
+  else if (a === 'bulkreview') { S.bulk.step = 'review'; S.bulk.dupOk = new Set(); S.bulk.err = ''; render(); window.scrollTo(0,0); }
+  else if (a === 'bulkback2') { S.bulk.step = 'pick'; render(); }
+  else if (a === 'dupall') { bulkReview().dups.forEach(d => S.bulk.dupOk.add(d.t.trackId)); render(); }
+  else if (a === 'dupnone') { S.bulk.dupOk.clear(); render(); }
+  else if (a === 'bulkgo') {
+    const B = S.bulk, R = bulkReview();
+    const list = [...R.fresh, ...R.dups.filter(d => B.dupOk.has(d.t.trackId)).map(d => d.t)];
+    if (!list.length) return;
+    b.disabled = true; b.textContent = '登録中…';
+    bulkCommit(list).then(() => {
+      B.cart.clear(); B.step = 'pick'; B.open = null; B.msg = `${list.length}曲を登録しました。`; render(); window.scrollTo(0,0);
+    }).catch(e => { B.err = '登録に失敗しました（' + (e.code || e.message) + '）。途中まで登録された可能性があります。'; render(); });
+  }
   else if (a === 'addsong') { S.add = newAdd(null); S.add.pick = 'from'; S.add.done = ''; S.view = 'addsong'; render(); window.scrollTo(0,0); $('#pq')?.focus(); }
   else if (a === 'cancel') { S.view = S.root && song(S.root) ? 'tree' : 'top'; render(); }
   else if (a === 'pickslot') {
@@ -802,6 +960,25 @@ document.addEventListener('click', e => {
   }
 });
 
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.dataset.bt) { const id = +t.dataset.bt; t.checked ? S.bulk.checked.add(id) : S.bulk.checked.delete(id); const btn = $('[data-act=bulkput]'); if (btn) { btn.disabled = !S.bulk.checked.size; btn.textContent = `選んだ ${S.bulk.checked.size}曲を追加リストに入れる`; } }
+  else if (t.dataset.dup) { const id = +t.dataset.dup; t.checked ? S.bulk.dupOk.add(id) : S.bulk.dupOk.delete(id); render(); }
+});
+document.addEventListener('submit', e => {
+  if (e.target.id !== 'bform') return;
+  e.preventDefault();
+  const B = S.bulk, q = ($('#bq').value || '').trim(); B.q = q; if (!q) return;
+  B.loading = true; B.err = ''; B.msg = ''; B.results = []; render();
+  const kind = B.kind;
+  itSearch(q, kind === 'album' ? 'album' : 'musicArtist').then(d => {
+    if (S.bulk.kind !== kind || S.bulk.q !== q) return;
+    B.results = (d.results || []).map(r => kind === 'album'
+      ? (r.collectionId ? {type:'album', id:r.collectionId, name:r.collectionName, sub:`${r.artistName || ''} ・ ${r.trackCount || '?'}曲${r.releaseDate ? ' ・ ' + r.releaseDate.slice(0,4) : ''}`, art: /^https:\/\//.test(r.artworkUrl100 || '') ? r.artworkUrl100 : ''} : null)
+      : (r.artistId ? {type:'artist', id:r.artistId, name:r.artistName, sub: r.primaryGenreName || 'アーティスト', art:''} : null)).filter(Boolean);
+    B.loading = false; B.searched = true; render();
+  }).catch(err => { B.loading = false; B.err = bulkErr(err); render(); });
+});
 document.addEventListener('input', e => {
   const id = e.target.id, v = e.target.value, A = S.add;
   if (id === 'q') { S.q = v; $('#results').innerHTML = vResults(); }
