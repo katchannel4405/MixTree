@@ -126,7 +126,7 @@ button.who{text-decoration:underline;text-decoration-color:var(--line);text-unde
 <script type="module">
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
-import { getFirestore, collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, arrayUnion, arrayRemove } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
+import { getFirestore, collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, arrayUnion, arrayRemove, writeBatch } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
 
 const firebaseConfig = {
   apiKey: "AIzaSyDozwFVqNDkVHLkGzQGhyWo3NT0SED8YpE",
@@ -142,9 +142,9 @@ const fs = getFirestore(fb);
 
 const COLORS = ['#ff7a45','#5ad1c8','#8f86ff','#f2c14e','#ff8fb1','#7fd67a'];
 let ME = null, authUser = null, unsubs = [];
-const db = {users:{}, follows:[], songs:[], trans:[], starred:[]};
+const db = {users:{}, follows:[], songs:[], trans:[], starred:[], bans:{}};
 const ready = {users:false, songs:false, trans:false, priv:false};
-const S = {phase:'loading', view:'top', q:'', root:null, hist:[], dir:'next', mode:'all', open:null, confirm:null, add:null, bpmEdit:false, msg:'', nameDraft:'', uid:null, backTo:'top', set:null};
+const S = {phase:'loading', view:'top', q:'', root:null, hist:[], dir:'next', mode:'all', open:null, confirm:null, add:null, bpmEdit:false, msg:'', nameDraft:'', uid:null, backTo:'top', set:null, admin:false, banAsk:null};
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -165,12 +165,30 @@ function fail(e){ console.error(e); S.msg = '保存できませんでした（' 
 
 /* ---------- auth & data ---------- */
 onAuthStateChanged(auth, u => {
-  unsubs.forEach(f => f()); unsubs = [];
+  unsubs.forEach(f => f()); unsubs = []; stopData();
   Object.keys(ready).forEach(k => ready[k] = false);
   authUser = u; ME = u ? u.uid : null;
   if (!u) { S.phase = 'login'; render(); return; }
-  S.phase = 'loading'; render();
+  S.phase = 'loading'; S.admin = false; db.bans = {}; render();
+  // まず自分がBANされていないか確認してから、データを読み込む
+  let started = false;
+  unsubs.push(onSnapshot(doc(fs,'bans',ME), d => {
+    if (d.exists()) { stopData(); S.phase = 'banned'; render(); return; }
+    if (!started) { started = true; startData(); }
+  }, e => { console.error(e); if (!started) { started = true; startData(); } }));
+  unsubs.push(onSnapshot(doc(fs,'admins',ME), d => {
+    const was = S.admin; S.admin = d.exists();
+    if (S.admin && !was) unsubs.push(onSnapshot(collection(fs,'bans'), snap => {
+      db.bans = {}; snap.forEach(x => db.bans[x.id] = x.data()); refresh();
+    }, () => {}));
+    refresh();
+  }, () => {}));
+});
+let dataUnsubs = [];
+function stopData(){ dataUnsubs.forEach(f => f()); dataUnsubs = []; }
+function startData(){
   const done = k => { ready[k] = true; checkReady(); };
+  const unsubs = dataUnsubs;
   unsubs.push(onSnapshot(collection(fs,'users'), snap => {
     db.users = {}; snap.forEach(d => db.users[d.id] = d.data()); done('users'); refresh();
   }, fail));
@@ -183,7 +201,7 @@ onAuthStateChanged(auth, u => {
   unsubs.push(onSnapshot(doc(fs,'private',ME), d => {
     const v = d.data() || {}; db.starred = v.starred || []; db.follows = v.follows || []; done('priv'); refresh();
   }, fail));
-});
+}
 function checkReady(){
   if (!Object.values(ready).every(Boolean)) return;
   if (S.phase === 'loading') {
@@ -345,7 +363,8 @@ function vBranch(t, word){
       </div>` : open ? `
       <div class="acts">
         <button class="go" data-act="go" data-song="${esc(sid)}">この曲をつないだ</button>
-        ${mine ? `<button class="del" data-act="del" data-id="${esc(t.id)}">削除</button>` : ''}
+        ${mine ? `<button class="del" data-act="del" data-id="${esc(t.id)}">削除</button>`
+          : S.admin ? `<button class="del" data-act="del" data-id="${esc(t.id)}">削除（管理者）</button>` : ''}
       </div>` : ''}
   </div>
   ${open && kids.length ? `<div class="sub">${kids.map(k => {
@@ -374,6 +393,7 @@ function vUser(){
       ${u.x ? `<a class="del" href="https://x.com/${encodeURIComponent(u.x)}" target="_blank" rel="noopener" style="display:flex;align-items:center;text-decoration:none">Xを見る（@${esc(u.x)}）</a>` : ''}
     </div>
     ${!mine ? '<p class="s" style="margin-top:8px">フォローすると、樹形図の「フォロー中」でこの人のつなぎが表示されます。</p>' : ''}
+    ${S.admin && !mine ? vAdminMenu(id) : ''}
     <p class="lbl sec">最近のつなぎ</p>
     ${list.length ? list.slice(0,20).map(t => `
       <button class="recent card" style="display:block" data-act="root" data-song="${esc(t.from)}">
@@ -381,6 +401,45 @@ function vUser(){
         <div class="s" style="color:#c9c4d2;margin-top:2px">${esc(t.memo || '（メモなし）')}</div>
       </button>`).join('') : '<p class="empty">まだつなぎがありません。</p>'}
   </div>`;
+}
+function banPlan(uid){
+  const trans = db.trans.filter(t => t.author === uid);
+  const used = new Set(db.trans.filter(t => t.author !== uid).flatMap(t => [t.from, t.to]));
+  const songs = db.songs.filter(s => s.createdBy === uid && !used.has(s.id));
+  const gone = new Set(songs.map(s => s.id));
+  const bpm = db.songs.filter(s => s.bpmBy === uid && s.bpm && !gone.has(s.id));
+  return {trans, songs, bpm};
+}
+function vAdminMenu(uid){
+  if (db.bans[uid]) return `<div class="warn sec">このユーザーはBAN中です（${esc(new Date(db.bans[uid].at || 0).toLocaleDateString('ja-JP'))}）。
+    <div class="acts"><button class="del" data-act="unban" data-uid="${esc(uid)}">BANを解除</button></div>
+    <p class="s" style="margin:6px 0 0">解除しても、削除した記録は戻りません。</p></div>`;
+  const P = banPlan(uid);
+  return `<div class="sec" style="border:1.5px solid #8a3a3a;border-radius:14px;padding:12px 14px">
+    <p class="lbl" style="color:#ff9a9a">管理者メニュー</p>
+    <p class="s" style="margin:0">BANすると、このユーザーは利用できなくなり、次の記録が削除されます。</p>
+    <ul class="s" style="margin:6px 0 0;padding-left:18px">
+      <li>つなぎ ${P.trans.length}件（すべて）</li>
+      <li>このユーザーが登録し、他の人のつなぎで使われていない曲 ${P.songs.length}曲</li>
+      <li>このユーザーが入力したBPM ${P.bpm.length}曲分（空欄に戻す）</li>
+    </ul>
+    ${S.banAsk === uid ? `<div class="warn">本当にBANしますか？削除した記録は元に戻せません。
+      <div class="acts"><button class="del" data-act="banyes" data-uid="${esc(uid)}" style="border-color:#ff9a9a;color:#ff9a9a">BANして削除する</button><button class="del" data-act="banno">やめる</button></div></div>`
+      : `<div class="acts"><button class="del" data-act="ban" data-uid="${esc(uid)}" style="border-color:#ff9a9a;color:#ff9a9a;flex:1">このユーザーをBANする</button></div>`}
+  </div>`;
+}
+async function banUser(uid){
+  const P = banPlan(uid), now = Date.now();
+  const ops = [b => b.set(doc(fs,'bans',uid), {by: ME, at: now, name: (user(uid).name || '').slice(0,20)})];
+  P.trans.forEach(t => ops.push(b => b.delete(doc(fs,'trans',t.id))));
+  P.songs.forEach(s => ops.push(b => b.delete(doc(fs,'songs',s.id))));
+  P.bpm.forEach(s => ops.push(b => b.update(doc(fs,'songs',s.id), {bpm:'', bpmBy: ME, bpmAt: now})));
+  for (let i = 0; i < ops.length; i += 400) {          // 1回のまとめ書き込みは500件までなので分ける
+    const b = writeBatch(fs); ops.slice(i, i + 400).forEach(f => f(b)); await b.commit();
+  }
+  db.starred.filter(id => P.trans.some(t => t.id === id)).forEach(id =>
+    setDoc(doc(fs,'private',ME), {starred: arrayRemove(id)}, {merge:true}).catch(() => {}));
+  return P;
 }
 function vSettings(){
   const T = S.set;
@@ -406,6 +465,12 @@ function vSettings(){
     </div>
     ${T.err ? `<p class="err">${esc(T.err)}</p>` : ''}
     <div class="sec"><button class="save" data-act="setsave">保存する</button></div>
+    ${S.admin ? `<div class="sec"><p class="lbl">BANしたユーザー（管理者）</p>${Object.keys(db.bans).length ? Object.entries(db.bans).map(([id, v]) => `
+      <div class="recent" style="display:flex;align-items:center;gap:8px"><span style="flex:1"><b>${esc(v.name || '名前不明')}</b><br><span class="s">${esc(new Date(v.at || 0).toLocaleDateString('ja-JP'))}</span></span>
+      <button class="del" data-act="unban" data-uid="${esc(id)}">解除</button></div>`).join('') : '<p class="s">いません。</p>'}</div>` : ''}
+    <div class="sec"><p class="lbl">あなたのユーザーID</p>
+      <div style="display:flex;gap:8px;align-items:center"><code style="flex:1;font-size:12px;background:var(--s2);border-radius:8px;padding:10px;overflow-wrap:anywhere">${esc(ME)}</code><button class="del" data-act="copyid">コピー</button></div>
+      <p class="s" style="margin-top:6px">${S.admin ? 'このアカウントは管理者です。' : '管理者を設定するときに使います。'}</p></div>
     <div class="foot" style="padding:24px 0">${esc(authUser && authUser.email || '')} でログイン中 ・ <button data-act="logout">ログアウト</button></div>
   </div>`;
 }
@@ -581,6 +646,7 @@ function render(){
   const body = S.phase === 'login' ? vLogin()
     : S.phase === 'name' ? vName()
     : S.phase === 'loading' ? `<div class="hd"><h1>MixTree</h1></div><p class="pad s">読み込み中…</p>`
+    : S.phase === 'banned' ? `<div class="login"><h1 style="font-size:32px">利用停止中</h1><p class="s" style="font-size:14px;margin:0">このアカウントは管理者により利用停止されています。</p><div class="foot" style="padding:0"><button data-act="logout">ログアウト</button></div></div>`
     : S.view === 'tree' && song(S.root) ? vTree() : S.view === 'add' ? vAdd()
     : S.view === 'user' ? vUser() : S.view === 'settings' ? vSettings() : vTop();
   app.innerHTML = body + (S.msg && S.phase === 'app' ? `<div class="toast" role="alert">${esc(S.msg)}</div>` : '');
@@ -611,6 +677,15 @@ document.addEventListener('click', e => {
   else if (a === 'user') { S.backTo = S.view; S.uid = b.dataset.uid; S.view = 'user'; render(); window.scrollTo(0,0); }
   else if (a === 'settings') { S.backTo = S.view; S.set = {name: user(ME).name || '', x: user(ME).x || '', photo: !!user(ME).photo, err:''}; S.view = 'settings'; render(); window.scrollTo(0,0); }
   else if (a === 'uback') { S.view = S.backTo === 'tree' && song(S.root) ? 'tree' : 'top'; render(); }
+  else if (a === 'ban') { S.banAsk = b.dataset.uid; render(); }
+  else if (a === 'banno') { S.banAsk = null; render(); }
+  else if (a === 'banyes') {
+    const uid = b.dataset.uid; if (!S.admin || uid === ME) return;
+    S.banAsk = null; b.disabled = true; b.textContent = '削除中…';
+    banUser(uid).then(P => { S.msg = `BANしました（つなぎ${P.trans.length}件・曲${P.songs.length}曲を削除）。`; render(); setTimeout(() => { S.msg = ''; render(); }, 5000); }).catch(fail);
+  }
+  else if (a === 'unban') { if (S.admin) deleteDoc(doc(fs,'bans',b.dataset.uid)).catch(fail); }
+  else if (a === 'copyid') { navigator.clipboard && navigator.clipboard.writeText(ME).then(() => { b.textContent = 'コピーしました'; }).catch(() => {}); }
   else if (a === 'follow') {
     const id = b.dataset.uid, on = db.follows.includes(id);
     setDoc(doc(fs,'private',ME), {follows: on ? arrayRemove(id) : arrayUnion(id)}, {merge:true}).catch(fail);

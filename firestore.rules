@@ -3,34 +3,52 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
     function isMe(uid) { return signedIn() && request.auth.uid == uid; }
+    function isAdmin() { return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)); }
+    function banned() { return exists(/databases/$(database)/documents/bans/$(request.auth.uid)); }
+    // ログインしていて、BANされていない
+    function ok() { return signedIn() && !banned(); }
+
+    // 管理者の一覧：Firebaseコンソールから手で追加する（アプリからは変更できない）
+    match /admins/{uid} {
+      allow read: if isMe(uid);
+      allow write: if false;
+    }
+
+    // BANしたユーザー：管理者だけが追加・解除できる。本人は自分がBANされているかだけ確認できる
+    match /bans/{uid} {
+      allow read: if isMe(uid) || isAdmin();
+      allow create, update: if isAdmin() && !isMe(uid)
+        && request.resource.data.keys().hasOnly(['by', 'at', 'name']);
+      allow delete: if isAdmin();
+    }
 
     // 公開プロフィール（名前・色・X ID・Googleアイコン）
     match /users/{uid} {
-      allow read: if signedIn();
-      allow create, update: if isMe(uid)
+      allow read: if ok();
+      allow create, update: if isMe(uid) && ok()
         && request.resource.data.keys().hasOnly(['name', 'color', 'createdAt', 'x', 'photo'])
-        && (!('photo' in request.resource.data)
-            || (request.resource.data.photo is string
-                && request.resource.data.photo.size() <= 500
-                && (request.resource.data.photo == ''
-                    || request.resource.data.photo.matches('^https://[a-z0-9.-]*googleusercontent[.]com/.*'))))
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
         && request.resource.data.name.size() <= 20
         && (!('x' in request.resource.data)
-            || (request.resource.data.x is string && request.resource.data.x.matches('^[A-Za-z0-9_]{0,15}$')));
+            || (request.resource.data.x is string && request.resource.data.x.matches('^[A-Za-z0-9_]{0,15}$')))
+        && (!('photo' in request.resource.data)
+            || (request.resource.data.photo is string
+                && request.resource.data.photo.size() <= 500
+                && (request.resource.data.photo == ''
+                    || request.resource.data.photo.matches('^https://[a-z0-9.-]*googleusercontent[.]com/.*'))));
       allow delete: if false;
     }
 
     // 本人しか読み書きできない情報（★、フォロー など）
     match /private/{uid} {
-      allow read, write: if isMe(uid);
+      allow read, write: if isMe(uid) && ok();
     }
 
-    // 曲：ログインしていれば誰でも登録できる。削除は不可。BPMは誰でも書き換えられる
+    // 曲：ログインしていれば誰でも登録できる。BPMは誰でも書き換えられる。削除は管理者だけ
     match /songs/{id} {
-      allow read: if signedIn();
-      allow create: if signedIn()
+      allow read: if ok();
+      allow create: if ok()
         && request.resource.data.keys().hasOnly(['title', 'artist', 'bpm', 'bpmBy', 'createdBy', 'createdAt', 'itunesId', 'deezerId', 'artwork'])
         && request.resource.data.createdBy == request.auth.uid
         && (!('itunesId' in request.resource.data) || request.resource.data.itunesId is int)
@@ -44,18 +62,18 @@ service cloud.firestore {
         && request.resource.data.title.size() <= 200
         && request.resource.data.bpm is string
         && request.resource.data.bpm.size() <= 20;
-      allow update: if signedIn()
+      allow update: if ok()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['bpm', 'bpmBy', 'bpmAt'])
         && request.resource.data.bpmBy == request.auth.uid
         && request.resource.data.bpm is string
         && request.resource.data.bpm.size() <= 20;
-      allow delete: if false;
+      allow delete: if isAdmin();
     }
 
-    // つなぎ：編集・削除は記録した本人だけ。つなぐ曲は変更できない
+    // つなぎ：編集は記録した本人だけ。削除は本人か管理者。つなぐ曲は変更できない
     match /trans/{id} {
-      allow read: if signedIn();
-      allow create: if signedIn()
+      allow read: if ok();
+      allow create: if ok()
         && request.resource.data.keys().hasOnly(['from', 'to', 'memo', 'rating', 'event', 'author', 'at'])
         && request.resource.data.author == request.auth.uid
         && request.resource.data.from is string
@@ -68,10 +86,10 @@ service cloud.firestore {
         && request.resource.data.rating is int
         && request.resource.data.rating >= 1
         && request.resource.data.rating <= 5;
-      allow update: if signedIn()
+      allow update: if ok()
         && resource.data.author == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memo', 'rating', 'event']);
-      allow delete: if signedIn() && resource.data.author == request.auth.uid;
+      allow delete: if (ok() && resource.data.author == request.auth.uid) || isAdmin();
     }
   }
 }
