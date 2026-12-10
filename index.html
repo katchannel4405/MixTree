@@ -129,7 +129,6 @@ button.who{text-decoration:underline;text-decoration-color:var(--line);text-unde
 <script type="module">
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
-import { getFirestore, collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, arrayUnion, arrayRemove, writeBatch } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
 
 const firebaseConfig = {
   apiKey: "AIzaSyDozwFVqNDkVHLkGzQGhyWo3NT0SED8YpE",
@@ -141,17 +140,17 @@ const firebaseConfig = {
 };
 const fb = initializeApp(firebaseConfig);
 const auth = getAuth(fb);
-const fs = getFirestore(fb);
+const API = 'https://mixtree-itunes.katchannel4405.workers.dev/api';
 
 const COLORS = ['#ff7a45','#5ad1c8','#8f86ff','#f2c14e','#ff8fb1','#7fd67a'];
-let ME = null, authUser = null, unsubs = [];
-const db = {users:{}, follows:[], songs:[], trans:[], starred:[], bans:{}};
-const ready = {users:false, songs:false, trans:false, priv:false};
-const S = {phase:'loading', view:'top', q:'', root:null, hist:[], dir:'next', mode:'all', open:null, confirm:null, add:null, bpmEdit:false, msg:'', nameDraft:'', uid:null, backTo:'top', set:null, admin:false, banAsk:null, bulk:null};
+let ME = null, authUser = null;
+const db = {users:{}, follows:[], songs:[], starred:[], bans:[]};
+let songIndex = new Map();
+const S = {phase:'loading', view:'top', q:'', root:null, hist:[], dir:'next', mode:'all', open:null, confirm:null, add:null, bpmEdit:false, msg:'', nameDraft:'', uid:null, backTo:'top', set:null, admin:false, banAsk:null, bulk:null, tree:null, recent:null, udata:null};
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const song = id => db.songs.find(s => s.id === id);
+const song = id => songIndex.get(id);
 const user = id => db.users[id] || {name:'不明', color:'#6b6675'};
 const color = id => COLORS[[...String(id)].reduce((a,c)=>a+c.charCodeAt(0),0) % COLORS.length];
 const bpmTxt = b => !b ? 'BPM未登録' : String(b).replace(/\s*[-~〜]\s*/,'〜') + ' BPM';
@@ -162,69 +161,83 @@ const norm = s => String(s||'').normalize('NFKC').toLowerCase()
   .replace(/\s+-\s+.*(remaster|tv|size|ver|edit).*$/i,'')
   .replace(/[\s・\-~〜!！?？.,、。'"]/g,'');
 const similar = title => db.songs.filter(s => { const a = norm(s.title), b = norm(title); return a && b && (a === b || (b.length > 1 && (a.includes(b) || b.includes(a)))); });
-const newId = col => doc(collection(fs, col)).id;
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2)).replace(/-/g, '');
 
-function fail(e){ console.error(e); S.msg = '保存できませんでした（' + (e && e.code || 'エラー') + '）。通信状況を確認してください。'; render(); setTimeout(() => { S.msg = ''; render(); }, 5000); }
+function toast(m, ms = 5000){ S.msg = m; render(); clearTimeout(toast.t); toast.t = setTimeout(() => { S.msg = ''; render(); }, ms); }
+function fail(e){ console.error(e); toast(e && e.code === 'banned' ? 'このアカウントは利用停止されています。' : '通信できませんでした（' + (e && e.code || 'エラー') + '）。通信状況を確認してください。'); }
 
-/* ---------- auth & data ---------- */
-onAuthStateChanged(auth, u => {
-  unsubs.forEach(f => f()); unsubs = []; stopData();
-  Object.keys(ready).forEach(k => ready[k] = false);
-  authUser = u; ME = u ? u.uid : null;
-  if (!u) { S.phase = 'login'; render(); return; }
-  S.phase = 'loading'; S.admin = false; db.bans = {}; render();
-  // まず自分がBANされていないか確認してから、データを読み込む
-  let started = false;
-  unsubs.push(onSnapshot(doc(fs,'bans',ME), d => {
-    if (d.exists()) { stopData(); S.phase = 'banned'; render(); return; }
-    if (!started) { started = true; startData(); }
-  }, e => { console.error(e); if (!started) { started = true; startData(); } }));
-  unsubs.push(onSnapshot(doc(fs,'admins',ME), d => {
-    const was = S.admin; S.admin = d.exists();
-    if (S.admin && !was) unsubs.push(onSnapshot(collection(fs,'bans'), snap => {
-      db.bans = {}; snap.forEach(x => db.bans[x.id] = x.data()); refresh();
-    }, () => {}));
-    refresh();
-  }, () => {}));
-});
-let dataUnsubs = [];
-function stopData(){ dataUnsubs.forEach(f => f()); dataUnsubs = []; }
-function startData(){
-  const done = k => { ready[k] = true; checkReady(); };
-  const unsubs = dataUnsubs;
-  unsubs.push(onSnapshot(collection(fs,'users'), snap => {
-    db.users = {}; snap.forEach(d => db.users[d.id] = d.data()); done('users'); refresh();
-  }, fail));
-  unsubs.push(onSnapshot(collection(fs,'songs'), snap => {
-    db.songs = snap.docs.map(d => ({id:d.id, ...d.data()})).sort((a,b) => (a.title||'').localeCompare(b.title||'','ja')); done('songs'); refresh();
-  }, fail));
-  unsubs.push(onSnapshot(collection(fs,'trans'), snap => {
-    db.trans = snap.docs.map(d => ({id:d.id, ...d.data()})); done('trans'); refresh();
-  }, fail));
-  unsubs.push(onSnapshot(doc(fs,'private',ME), d => {
-    const v = d.data() || {}; db.starred = v.starred || []; db.follows = v.follows || []; done('priv'); refresh();
-  }, fail));
+/* ---------- サーバーとの通信 ---------- */
+async function call(method, path, body){
+  const tok = await authUser.getIdToken();
+  const r = await fetch(API + path, {method, headers: {'Authorization': 'Bearer ' + tok, ...(body ? {'Content-Type': 'application/json'} : {})}, body: body ? JSON.stringify(body) : undefined});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(d.error || 'http' + r.status); e.code = d.error || 'http' + r.status; throw e; }
+  return d;
 }
-function checkReady(){
-  if (!Object.values(ready).every(Boolean)) return;
-  if (S.phase === 'loading') {
-    if (db.users[ME]) {
-      S.phase = 'app';
-      const cur = db.users[ME].photo, now = authUser.photoURL || '';
-      if (cur && okPhoto(now) && cur !== now) setDoc(doc(fs,'users',ME), {photo: now}, {merge:true}).catch(() => {});
-    }
-    else { S.phase = 'name'; S.nameDraft = (authUser.displayName || '').slice(0,20); }
-    render();
+// 曲の一覧は端末に保存し、次からは前回以降に変わった分だけ受け取る
+const CACHE_KEY = 'mixtree-songs-v1';
+let songsUntil = 0, cacheLoaded = false;
+function putSongs(list){
+  for (const x of list) { if (x.deleted) songIndex.delete(x.id); else songIndex.set(x.id, x); }
+  db.songs = [...songIndex.values()].sort((a, b) => (a.title || '').localeCompare(b.title || '', 'ja'));
+}
+async function syncSongs(){
+  if (!cacheLoaded) {
+    cacheLoaded = true;
+    try { const c = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); if (c && c.api === API) { songsUntil = c.until || 0; putSongs(c.songs || []); } } catch (e) {}
   }
+  for (let i = 0; i < 50; i++) {
+    const d = await call('GET', '/songs?since=' + songsUntil);
+    putSongs(d.songs || []); songsUntil = Math.max(songsUntil, d.until || 0);
+    if (!d.more) break;
+  }
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify({api: API, until: songsUntil, songs: db.songs})); } catch (e) {}
 }
-function refresh(){
-  if (S.phase === 'name' && db.users[ME]) { S.phase = 'app'; render(); return; }
-  if (S.phase !== 'app') return;
-  if (S.view === 'add' || S.view === 'addsong' || S.view === 'bulk' || S.view === 'settings' || S.bpmEdit) return;   // 入力中は画面を作り直さない
-  if (S.view === 'top' && document.activeElement && document.activeElement.id === 'q') { $('#results').innerHTML = vResults(); return; }
-  if (S.view === 'tree' && !song(S.root)) { S.view = 'top'; }
-  render();
+const addUsers = m => Object.assign(db.users, m || {});
+
+onAuthStateChanged(auth, async u => {
+  authUser = u; ME = u ? u.uid : null;
+  S.tree = null; S.recent = null; S.udata = null;
+  if (!u) { S.phase = 'login'; render(); return; }
+  S.phase = 'loading'; render();
+  try {
+    const me = await call('GET', '/me');
+    if (me.banned) { S.phase = 'banned'; render(); return; }
+    S.admin = !!me.admin; db.follows = me.follows || []; db.starred = me.stars || [];
+    if (!me.profile) { S.phase = 'name'; S.nameDraft = (u.displayName || '').slice(0,20); render(); return; }
+    db.users[ME] = me.profile;
+    const nowPhoto = u.photoURL || '';
+    if (me.profile.photo && okPhoto(nowPhoto) && me.profile.photo !== nowPhoto)
+      call('POST', '/me', {name: me.profile.name, x: me.profile.x, photo: nowPhoto}).then(d => { db.users[ME] = d.profile; }).catch(() => {});
+    await syncSongs();
+    S.phase = 'app'; render(); loadRecent();
+  } catch (e) { console.error(e); S.phase = 'error'; S.msg = e.code || 'network'; render(); }
+});
+// アプリに戻ってきたら、最新の状態を取り直す
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || S.phase !== 'app') return;
+  syncSongs().then(() => { if (S.view === 'top') loadRecent(); else if (S.view === 'tree' && !S.bpmEdit) loadTree(); }).catch(() => {});
+});
+async function loadRecent(){
+  try { const d = await call('GET', '/recent'); putSongs(d.songs || []); addUsers(d.users); S.recent = d.items || []; if (S.view === 'top' && document.activeElement?.id !== 'q') render(); } catch (e) { console.error(e); }
 }
+let treeSeq = 0;
+async function loadTree(){
+  const key = [S.root, S.dir, S.mode].join('|'), seq = ++treeSeq;
+  try {
+    const d = await call('GET', `/tree/${encodeURIComponent(S.root)}?dir=${S.dir}&mode=${S.mode}`);
+    if (seq !== treeSeq) return;
+    putSongs(d.songs || []); if (d.root) putSongs([d.root]); addUsers(d.users);
+    S.tree = {key, items: d.items || [], kids: d.kids || {}, counts: d.counts || {next:0, prev:0}};
+    if (S.view === 'tree' && !S.bpmEdit) render();
+  } catch (e) { if (seq === treeSeq) { S.tree = {key, items: [], kids: {}, counts: {next:0, prev:0}, err: true}; render(); } fail(e); }
+}
+async function loadUser(id){
+  S.udata = null; render();
+  try { const d = await call('GET', '/users/' + encodeURIComponent(id)); putSongs(d.songs || []); addUsers(d.users); db.users[id] = d.profile; if (S.uid === id) { S.udata = d; render(); } }
+  catch (e) { fail(e); }
+}
+async function loadBans(){ try { const d = await call('GET', '/admin/bans'); db.bans = d.bans || []; if (S.view === 'settings') render(); } catch (e) {} }
 
 /* ---------- helpers ---------- */
 const live = t => song(t.from) && song(t.to);
@@ -235,18 +248,12 @@ function av(u, px){
     ? `<img class="av" src="${esc(u.photo)}" alt="" referrerpolicy="no-referrer" style="${st}object-fit:cover;background:${esc(u.color)}">`
     : `<span class="av" style="${st}background:${esc(u.color)}">${esc((u.name||'?')[0])}</span>`;
 }
-function visible(t){
-  if (!live(t)) return false;
-  if (S.mode === 'mine') return t.author === ME;
-  if (S.mode === 'follow') return t.author === ME || db.follows.includes(t.author);
-  return true;
-}
 function sorted(list){
-  return list.sort((a,b) => (db.starred.includes(b.id) - db.starred.includes(a.id)) || ((b.rating||0) - (a.rating||0)) || ((b.at||0) - (a.at||0)));
+  return list.filter(live).sort((a,b) => (db.starred.includes(b.id) - db.starred.includes(a.id)) || ((b.rating||0) - (a.rating||0)) || ((b.at||0) - (a.at||0)));
 }
-function branches(songId, dir = S.dir){
-  return sorted(db.trans.filter(t => visible(t) && (dir === 'next' ? t.from === songId : t.to === songId)));
-}
+const treeReady = () => S.tree && S.tree.key === [S.root, S.dir, S.mode].join('|');
+const branches = () => treeReady() ? sorted(S.tree.items.slice()) : [];
+const kidsOf = sid => treeReady() ? sorted((S.tree.kids[sid] || []).slice()) : [];
 const other = (t, dir = S.dir) => dir === 'next' ? t.to : t.from;
 
 /* ---------- views ---------- */
@@ -272,7 +279,7 @@ function vName(){
   </div>`;
 }
 function vTop(){
-  const recent = db.trans.filter(live).sort((a,b) => (b.at||0) - (a.at||0)).slice(0,4);
+  const recent = (S.recent || []).filter(live).slice(0,4);
   const me = user(ME);
   return `
   <div class="hd"><h1>MixTree</h1>
@@ -293,7 +300,7 @@ function vTop(){
         <div class="s" style="color:#c9c4d2;margin-top:2px">${esc(t.memo || '（メモなし）')} ・ ${esc(user(t.author).name)}</div>
       </button>`).join('')}
   </div>
-  <div class="foot">つなぎ ${db.trans.filter(live).length}件 ・ 曲 ${db.songs.length}曲 ・ <button data-act="logout">ログアウト</button></div>
+  <div class="foot">つなぎ ${db.songs.reduce((a, s) => a + (s.n || 0), 0)}件 ・ 曲 ${db.songs.length}曲 ・ <button data-act="logout">ログアウト</button></div>
   <div class="fabs"><button class="fab2" data-act="addsong">＋ 曲だけ追加</button><button class="fab" data-act="add">＋ つなぎを記録</button></div>`;
 }
 function vResults(){
@@ -302,7 +309,7 @@ function vResults(){
   const list = q ? db.songs.filter(s => norm(s.title).includes(q) || norm(s.artist).includes(q)) : db.songs;
   if (!list.length) return `<p class="empty">見つかりませんでした。右下の「曲だけ追加」から登録できます。</p>`;
   return `<p class="lbl sec" style="margin-top:14px">${q ? `検索結果 ${list.length}曲` : 'すべての曲'}</p>` + list.slice(0,50).map(s => {
-    const n = db.trans.filter(t => t.from === s.id && live(t)).length;
+    const n = s.n || 0;
     return `<button class="card" data-act="root" data-song="${esc(s.id)}">
       ${s.artwork ? `<img class="sw" src="${esc(s.artwork)}" alt="" width="40" height="40" loading="lazy">` : `<span class="sw" style="background:${color(s.id)}">♪</span>`}
       <span style="flex:1"><span class="t" style="display:block">${esc(s.title)}</span><span class="s">${esc(s.artist)} ・ ${esc(bpmTxt(s.bpm))}</span></span>
@@ -312,7 +319,8 @@ function vResults(){
 }
 function vTree(){
   const r = song(S.root);
-  const list = branches(S.root);
+  const list = branches();
+  const C = treeReady() ? S.tree.counts : null;
   const prev = S.hist.length ? song(S.hist[S.hist.length-1]) : null;
   const word = S.dir === 'next' ? '先' : '前';
   return `
@@ -327,15 +335,16 @@ function vTree(){
     ${S.bpmEdit ? `<div class="bpmrow"><input id="bpmin" inputmode="numeric" placeholder="174 / 108-130" value="${esc(r.bpm)}" aria-label="BPM"><button data-act="bpmsave">保存</button><button data-act="bpmcancel" style="background:none;color:#121116">やめる</button></div>` : ''}
   </div>
   <div class="seg" role="group" aria-label="方向">
-    <button data-act="dir" data-v="next" aria-pressed="${S.dir==='next'}">次につなぐ曲 ${branches(S.root,'next').length}</button>
-    <button data-act="dir" data-v="prev" aria-pressed="${S.dir==='prev'}">この曲へ入る曲 ${branches(S.root,'prev').length}</button>
+    <button data-act="dir" data-v="next" aria-pressed="${S.dir==='next'}">次につなぐ曲 ${C ? C.next : ''}</button>
+    <button data-act="dir" data-v="prev" aria-pressed="${S.dir==='prev'}">この曲へ入る曲 ${C ? C.prev : ''}</button>
   </div>
   <div class="chips" role="group" aria-label="表示モード">
     ${[['all','すべて'],['follow','フォロー中'],['mine','自分だけ']].map(([v,l]) =>
       `<button class="chip" data-act="mode" data-v="${v}" aria-pressed="${S.mode===v}">${l}</button>`).join('')}
   </div>
-  ${list.length ? `<div class="tree">${list.map(t => vBranch(t, word)).join('')}</div>`
-    : `<p class="empty pad">このモードで表示できるつなぎはまだありません。</p>`}
+  ${!treeReady() ? `<p class="empty" style="padding:16px">読み込み中…</p>`
+    : list.length ? `<div class="tree">${list.map(t => vBranch(t, word)).join('')}</div>`
+    : `<p class="empty" style="padding:16px">このモードで表示できるつなぎはまだありません。</p>`}
   <div class="bar"><div>
     <button class="back" data-act="back" ${prev?'':'disabled'}>← 一つ前に戻る${prev ? `：${esc(prev.title)}` : ''}</button>
     <button class="rec" data-act="add">＋ 記録</button>
@@ -343,7 +352,7 @@ function vTree(){
 }
 function vBranch(t, word){
   const sid = other(t), s = song(sid), fav = db.starred.includes(t.id), open = S.open === t.id;
-  const kids = branches(sid), u = user(t.author), mine = t.author === ME;
+  const kids = kidsOf(sid), u = user(t.author), mine = t.author === ME;
   return `
   <div class="br${fav?' fav':''}${open?' open':''}">
     <div class="top">
@@ -375,20 +384,21 @@ function vBranch(t, word){
     return `<div class="gc"><div class="row">
       <div style="flex:1"><div class="t" style="font-size:14px">${db.starred.includes(k.id)?'★ ':''}${esc(ks.title)}</div>
       <div class="s" style="color:#c9c4d2">${esc(k.memo || '（メモなし）')}</div>
-      <div class="s" style="font-size:11px">${esc(ku.name)} ・ ${word}のつなぎ ${branches(ks.id).length}</div></div>
+      <div class="s" style="font-size:11px">${esc(ku.name)}${S.dir === 'next' ? ` ・ 先のつなぎ ${ks.n || 0}` : ''}</div></div>
     </div></div>`;}).join('')}</div>` : ''}`;
 }
 
 /* ---------- user & settings ---------- */
 const backHd = label => `<div class="hd"><button class="ib" data-act="uback" aria-label="戻る"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#f2f0f5" stroke-width="2" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button><span class="s" style="flex:1">${label}</span></div>`;
 function vUser(){
-  const id = S.uid, u = user(id), mine = id === ME, fol = db.follows.includes(id);
-  const list = db.trans.filter(t => t.author === id && live(t)).sort((a,b) => (b.at||0) - (a.at||0));
+  const id = S.uid, u = user(id), mine = id === ME, fol = db.follows.includes(id), U = S.udata;
+  if (!U) return `${backHd('戻る')}<p class="empty" style="padding:16px">読み込み中…</p>`;
+  const list = (U.items || []).filter(live);
   return `${backHd('戻る')}
   <div class="pad">
     <div style="display:flex;align-items:center;gap:14px">
       ${av(u, 64)}
-      <div style="flex:1"><h1 style="margin:0;font:800 24px/1.2 'M PLUS 1',sans-serif">${esc(u.name)}</h1><div class="s">つなぎ ${list.length}件</div></div>
+      <div style="flex:1"><h1 style="margin:0;font:800 24px/1.2 'M PLUS 1',sans-serif">${esc(u.name)}</h1><div class="s">つなぎ ${U.count || 0}件</div></div>
     </div>
     <div class="acts" style="margin-top:16px">
       ${mine ? `<button class="go" data-act="settings">プロフィールを編集</button>`
@@ -396,7 +406,7 @@ function vUser(){
       ${u.x ? `<a class="del" href="https://x.com/${encodeURIComponent(u.x)}" target="_blank" rel="noopener" style="display:flex;align-items:center;text-decoration:none">Xを見る（@${esc(u.x)}）</a>` : ''}
     </div>
     ${!mine ? '<p class="s" style="margin-top:8px">フォローすると、樹形図の「フォロー中」でこの人のつなぎが表示されます。</p>' : ''}
-    ${S.admin && !mine ? vAdminMenu(id) : ''}
+    ${S.admin && !mine && U.admin ? vAdminMenu(id, U.admin) : ''}
     <p class="lbl sec">最近のつなぎ</p>
     ${list.length ? list.slice(0,20).map(t => `
       <button class="recent card" style="display:block" data-act="root" data-song="${esc(t.from)}">
@@ -405,44 +415,23 @@ function vUser(){
       </button>`).join('') : '<p class="empty">まだつなぎがありません。</p>'}
   </div>`;
 }
-function banPlan(uid){
-  const trans = db.trans.filter(t => t.author === uid);
-  const used = new Set(db.trans.filter(t => t.author !== uid).flatMap(t => [t.from, t.to]));
-  const songs = db.songs.filter(s => s.createdBy === uid && !used.has(s.id));
-  const gone = new Set(songs.map(s => s.id));
-  const bpm = db.songs.filter(s => s.bpmBy === uid && s.bpm && !gone.has(s.id));
-  return {trans, songs, bpm};
-}
-function vAdminMenu(uid){
-  if (db.bans[uid]) return `<div class="warn sec">このユーザーはBAN中です（${esc(new Date(db.bans[uid].at || 0).toLocaleDateString('ja-JP'))}）。
+function vAdminMenu(uid, AD){
+  if (AD.bannedAt) return `<div class="warn sec">このユーザーはBAN中です（${esc(new Date(AD.bannedAt).toLocaleDateString('ja-JP'))}）。
     <div class="acts"><button class="del" data-act="unban" data-uid="${esc(uid)}">BANを解除</button></div>
     <p class="s" style="margin:6px 0 0">解除しても、削除した記録は戻りません。</p></div>`;
-  const P = banPlan(uid);
+  const P = AD.plan || {trans:0, songs:0, bpm:0};
   return `<div class="sec" style="border:1.5px solid #8a3a3a;border-radius:14px;padding:12px 14px">
     <p class="lbl" style="color:#ff9a9a">管理者メニュー</p>
     <p class="s" style="margin:0">BANすると、このユーザーは利用できなくなり、次の記録が削除されます。</p>
     <ul class="s" style="margin:6px 0 0;padding-left:18px">
-      <li>つなぎ ${P.trans.length}件（すべて）</li>
-      <li>このユーザーが登録し、他の人のつなぎで使われていない曲 ${P.songs.length}曲</li>
-      <li>このユーザーが入力したBPM ${P.bpm.length}曲分（空欄に戻す）</li>
+      <li>つなぎ ${P.trans}件（すべて）</li>
+      <li>このユーザーが登録し、他の人のつなぎで使われていない曲 ${P.songs}曲</li>
+      <li>このユーザーが入力したBPM ${P.bpm}曲分（空欄に戻す）</li>
     </ul>
     ${S.banAsk === uid ? `<div class="warn">本当にBANしますか？削除した記録は元に戻せません。
       <div class="acts"><button class="del" data-act="banyes" data-uid="${esc(uid)}" style="border-color:#ff9a9a;color:#ff9a9a">BANして削除する</button><button class="del" data-act="banno">やめる</button></div></div>`
       : `<div class="acts"><button class="del" data-act="ban" data-uid="${esc(uid)}" style="border-color:#ff9a9a;color:#ff9a9a;flex:1">このユーザーをBANする</button></div>`}
   </div>`;
-}
-async function banUser(uid){
-  const P = banPlan(uid), now = Date.now();
-  const ops = [b => b.set(doc(fs,'bans',uid), {by: ME, at: now, name: (user(uid).name || '').slice(0,20)})];
-  P.trans.forEach(t => ops.push(b => b.delete(doc(fs,'trans',t.id))));
-  P.songs.forEach(s => ops.push(b => b.delete(doc(fs,'songs',s.id))));
-  P.bpm.forEach(s => ops.push(b => b.update(doc(fs,'songs',s.id), {bpm:'', bpmBy: ME, bpmAt: now})));
-  for (let i = 0; i < ops.length; i += 400) {          // 1回のまとめ書き込みは500件までなので分ける
-    const b = writeBatch(fs); ops.slice(i, i + 400).forEach(f => f(b)); await b.commit();
-  }
-  db.starred.filter(id => P.trans.some(t => t.id === id)).forEach(id =>
-    setDoc(doc(fs,'private',ME), {starred: arrayRemove(id)}, {merge:true}).catch(() => {}));
-  return P;
 }
 function vSettings(){
   const T = S.set;
@@ -468,7 +457,10 @@ function vSettings(){
     </div>
     ${T.err ? `<p class="err">${esc(T.err)}</p>` : ''}
     <div class="sec"><button class="save" data-act="setsave">保存する</button></div>
-    ${S.admin ? `<div class="sec"><p class="lbl">BANしたユーザー（管理者）</p>${Object.keys(db.bans).length ? Object.entries(db.bans).map(([id, v]) => `
+    ${S.admin ? `<div class="sec"><p class="lbl">旧データの取り込み（管理者・1回だけ）</p>
+      <p class="s" style="margin:0 0 6px">以前の保存先（Firebase）にある曲・つなぎ・ユーザーを、新しい保存先に移します。何度押しても重複はしません。</p>
+      <button class="del" data-act="migrate" style="width:100%">旧データを取り込む</button>${S.migrateMsg ? `<p class="s" style="margin-top:6px">${esc(S.migrateMsg)}</p>` : ''}</div>` : ''}
+    ${S.admin ? `<div class="sec"><p class="lbl">BANしたユーザー（管理者）</p>${db.bans.length ? db.bans.map(v => [v.id, v]).map(([id, v]) => `
       <div class="recent" style="display:flex;align-items:center;gap:8px"><span style="flex:1"><b>${esc(v.name || '名前不明')}</b><br><span class="s">${esc(new Date(v.at || 0).toLocaleDateString('ja-JP'))}</span></span>
       <button class="del" data-act="unban" data-uid="${esc(id)}">解除</button></div>`).join('') : '<p class="s">いません。</p>'}</div>` : ''}
     <div class="sec"><p class="lbl">あなたのユーザーID</p>
@@ -485,17 +477,15 @@ function newAdd(fromId){ return {from:fromId||null, to:null, pick:fromId?'to':'f
 function stash(A){ if (A.pick && (A.reg || A.pq.trim())) A.draft[A.pick] = {reg: A.reg, pq: A.pq}; }
 function unstash(A, k){ const d = A.draft[k]; A.reg = d ? d.reg : null; A.pq = d ? d.pq : ''; A.draft[k] = null; }
 const pendingReg = (A, k) => A.pick === k ? A.reg : (A.draft[k] && A.draft[k].reg);
-function createSong(R){
+async function createSong(R){
   const title = (R.title || '').trim(), bpm = bpmClean(R.bpm);
   if (!title) return {err:'曲名を入力してください。'};
   if (!bpmOk(bpm)) return {err:'BPMは「174」か「108-130」の形で入力してください。'};
-  const id = newId('songs');
-  const data = {title, artist: (R.artist || '').trim() || '不明', bpm, createdBy: ME, createdAt: Date.now()};
-  if (R.extId) data[R.src === 'deezer' ? 'deezerId' : 'itunesId'] = R.extId;
-  if (R.artwork) data.artwork = R.artwork;
-  db.songs.push({id, ...data});
-  setDoc(doc(fs,'songs',id), data).catch(fail);
-  return {id};
+  const body = {id: newId(), title, artist: (R.artist || '').trim() || '不明', bpm: bpm.replace(/\s/g, '')};
+  if (R.extId) body[R.src === 'deezer' ? 'deezerId' : 'itunesId'] = R.extId;
+  if (R.artwork) body.artwork = R.artwork;
+  try { const d = await call('POST', '/songs', body); putSongs([d.song]); return {id: d.song.id}; }
+  catch (e) { return {err: '曲を登録できませんでした（' + (e.code || 'エラー') + '）。'}; }
 }
 function vAdd(){
   const A = S.add;
@@ -570,18 +560,10 @@ function bulkReview(){
   return {skip, fresh, dups};
 }
 async function bulkCommit(list){
-  const now = Date.now();
-  for (let i = 0; i < list.length; i += 400) {
-    const b = writeBatch(fs);
-    list.slice(i, i + 400).forEach((t, j) => {
-      const id = newId('songs');
-      const data = {title: t.title.slice(0,200), artist: (t.artist || '不明').slice(0,100), bpm:'', createdBy: ME, createdAt: now + i + j, itunesId: t.trackId};
-      if (t.art) data.artwork = t.art;
-      b.set(doc(fs,'songs',id), data);
-      db.songs.push({id, ...data});
-    });
-    await b.commit();
+  for (let i = 0; i < list.length; i += 500) {
+    await call('POST', '/songs/bulk', {songs: list.slice(i, i + 500).map(t => ({id: newId(), title: t.title.slice(0,200), artist: (t.artist || '不明').slice(0,100), bpm: '', itunesId: t.trackId, artwork: t.art || ''}))});
   }
+  await syncSongs();
 }
 
 function vBulk(){
@@ -784,6 +766,7 @@ function render(){
   const body = S.phase === 'login' ? vLogin()
     : S.phase === 'name' ? vName()
     : S.phase === 'loading' ? `<div class="hd"><h1>MixTree</h1></div><p class="pad s">読み込み中…</p>`
+    : S.phase === 'error' ? `<div class="login"><h1 style="font-size:32px">つながりません</h1><p class="s" style="font-size:14px;margin:0">サーバーと通信できませんでした（${esc(S.msg)}）。通信状況を確認して、ページを開き直してください。</p><div class="foot" style="padding:0"><button data-act="logout">ログアウト</button></div></div>`
     : S.phase === 'banned' ? `<div class="login"><h1 style="font-size:32px">利用停止中</h1><p class="s" style="font-size:14px;margin:0">このアカウントは管理者により利用停止されています。</p><div class="foot" style="padding:0"><button data-act="logout">ログアウト</button></div></div>`
     : S.view === 'tree' && song(S.root) ? vTree() : S.view === 'add' ? vAdd() : S.view === 'addsong' ? vAddSong() : S.view === 'bulk' ? vBulk()
     : S.view === 'user' ? vUser() : S.view === 'settings' ? vSettings() : vTop();
@@ -791,7 +774,7 @@ function render(){
 }
 function goRoot(id, push){
   if (push && S.root && S.root !== id) S.hist.push(S.root);
-  S.root = id; S.open = null; S.confirm = null; S.bpmEdit = false; S.view = 'tree'; render(); window.scrollTo(0,0);
+  S.root = id; S.open = null; S.confirm = null; S.bpmEdit = false; S.view = 'tree'; render(); window.scrollTo(0,0); loadTree();
 }
 
 document.addEventListener('click', e => {
@@ -803,30 +786,38 @@ document.addEventListener('click', e => {
       render();
     });
   }
-  else if (a === 'logout') { S.view = 'top'; S.root = null; S.hist = []; signOut(auth); }
+  else if (a === 'logout') { S.view = 'top'; S.root = null; S.hist = []; db.users = {}; signOut(auth); }
   else if (a === 'savename') {
     const name = ($('#nm').value || '').trim();
     if (!name) { S.msg = '表示名を入力してください。'; render(); return; }
-    S.msg = '';
-    setDoc(doc(fs,'users',ME), {name, color: COLORS[Math.floor(Math.random()*COLORS.length)], createdAt: Date.now()})
-      .catch(err => { S.msg = '保存できませんでした（' + err.code + '）'; render(); });
+    S.msg = ''; b.disabled = true;
+    call('POST', '/me', {name, x: '', photo: ''}).then(async d => {
+      db.users[ME] = d.profile; await syncSongs(); S.phase = 'app'; render(); loadRecent();
+    }).catch(err => { b.disabled = false; S.msg = '保存できませんでした（' + (err.code || 'エラー') + '）'; render(); });
   }
   else if (a === 'root') { S.hist = []; goRoot(b.dataset.song, false); }
-  else if (a === 'user') { S.backTo = S.view; S.uid = b.dataset.uid; S.view = 'user'; render(); window.scrollTo(0,0); }
-  else if (a === 'settings') { S.backTo = S.view; S.set = {name: user(ME).name || '', x: user(ME).x || '', photo: !!user(ME).photo, err:''}; S.view = 'settings'; render(); window.scrollTo(0,0); }
-  else if (a === 'uback') { S.view = S.backTo === 'tree' && song(S.root) ? 'tree' : 'top'; render(); }
+  else if (a === 'user') { if (S.view !== 'user') S.backTo = S.view; S.uid = b.dataset.uid; S.view = 'user'; window.scrollTo(0,0); loadUser(S.uid); }
+  else if (a === 'settings') { S.backTo = S.view; S.set = {name: user(ME).name || '', x: user(ME).x || '', photo: !!user(ME).photo, err:''}; S.migrateMsg = ''; S.view = 'settings'; render(); window.scrollTo(0,0); if (S.admin) loadBans(); }
+  else if (a === 'uback') { S.view = S.backTo === 'tree' && song(S.root) ? 'tree' : 'top'; render(); if (S.view === 'tree') loadTree(); else loadRecent(); }
   else if (a === 'ban') { S.banAsk = b.dataset.uid; render(); }
   else if (a === 'banno') { S.banAsk = null; render(); }
   else if (a === 'banyes') {
     const uid = b.dataset.uid; if (!S.admin || uid === ME) return;
     S.banAsk = null; b.disabled = true; b.textContent = '削除中…';
-    banUser(uid).then(P => { S.msg = `BANしました（つなぎ${P.trans.length}件・曲${P.songs.length}曲を削除）。`; render(); setTimeout(() => { S.msg = ''; render(); }, 5000); }).catch(fail);
+    call('POST', '/admin/ban', {uid}).then(async d => {
+      await syncSongs(); toast(`BANしました（つなぎ${d.plan.trans}件・曲${d.plan.songs}曲を削除）。`); loadUser(uid);
+    }).catch(fail);
   }
-  else if (a === 'unban') { if (S.admin) deleteDoc(doc(fs,'bans',b.dataset.uid)).catch(fail); }
+  else if (a === 'unban') {
+    if (!S.admin) return; const uid = b.dataset.uid;
+    call('POST', '/admin/unban', {uid}).then(() => { toast('BANを解除しました。'); if (S.view === 'user') loadUser(uid); else loadBans(); }).catch(fail);
+  }
+  else if (a === 'migrate') { if (S.admin) migrate(b); }
   else if (a === 'copyid') { navigator.clipboard && navigator.clipboard.writeText(ME).then(() => { b.textContent = 'コピーしました'; }).catch(() => {}); }
   else if (a === 'follow') {
     const id = b.dataset.uid, on = db.follows.includes(id);
-    setDoc(doc(fs,'private',ME), {follows: on ? arrayRemove(id) : arrayUnion(id)}, {merge:true}).catch(fail);
+    db.follows = on ? db.follows.filter(x => x !== id) : [...db.follows, id]; render();
+    call('POST', '/follows', {uid: id, on: !on}).catch(e => { db.follows = on ? [...db.follows, id] : db.follows.filter(x => x !== id); render(); fail(e); });
   }
   else if (a === 'setsave') {
     const name = S.set.name.trim(), x = S.set.x.trim().replace(/^@/,'').replace(/^https?:\/\/(www\.)?(x|twitter)\.com\//i,'').replace(/[/?#].*$/,'');
@@ -834,25 +825,29 @@ document.addEventListener('click', e => {
     if (x && !/^[A-Za-z0-9_]{1,15}$/.test(x)) { S.set.err = 'X IDは英数字と _ の15文字以内で入力してください（@は不要）。'; render(); return; }
     S.set.err = '';
     const gp = authUser && authUser.photoURL || '';
-    setDoc(doc(fs,'users',ME), {name, x, photo: S.set.photo && okPhoto(gp) ? gp : ''}, {merge:true}).catch(fail);
-    S.view = S.backTo === 'tree' && song(S.root) ? 'tree' : 'top'; render();
+    b.disabled = true;
+    call('POST', '/me', {name, x, photo: S.set.photo && okPhoto(gp) ? gp : ''}).then(d => {
+      db.users[ME] = d.profile; S.view = S.backTo === 'tree' && song(S.root) ? 'tree' : 'top'; render(); toast('保存しました。', 2500);
+    }).catch(e => { b.disabled = false; S.set.err = '保存できませんでした（' + (e.code || 'エラー') + '）'; render(); });
   }
-  else if (a === 'home') { S.view = 'top'; S.bpmEdit = false; render(); }
-  else if (a === 'dir') { S.dir = b.dataset.v; S.open = null; render(); }
-  else if (a === 'mode') { S.mode = b.dataset.v; S.open = null; render(); }
+  else if (a === 'home') { S.view = 'top'; S.bpmEdit = false; render(); loadRecent(); }
+  else if (a === 'dir') { S.dir = b.dataset.v; S.open = null; render(); loadTree(); }
+  else if (a === 'mode') { S.mode = b.dataset.v; S.open = null; render(); loadTree(); }
   else if (a === 'open') { S.open = S.open === b.dataset.id ? null : b.dataset.id; S.confirm = null; render(); }
   else if (a === 'star') {
     const id = b.dataset.id, fav = db.starred.includes(id);
-    setDoc(doc(fs,'private',ME), {starred: fav ? arrayRemove(id) : arrayUnion(id)}, {merge:true}).catch(fail);
+    db.starred = fav ? db.starred.filter(x => x !== id) : [...db.starred, id]; render();
+    call('POST', '/stars', {transId: id, on: !fav}).catch(e => { db.starred = fav ? [...db.starred, id] : db.starred.filter(x => x !== id); render(); fail(e); });
   }
   else if (a === 'go') goRoot(b.dataset.song, true);
-  else if (a === 'back') { if (S.hist.length) { S.root = S.hist.pop(); S.open = null; S.confirm = null; S.bpmEdit = false; render(); window.scrollTo(0,0); } }
+  else if (a === 'back') { if (S.hist.length) { S.root = S.hist.pop(); S.open = null; S.confirm = null; S.bpmEdit = false; render(); window.scrollTo(0,0); loadTree(); } }
   else if (a === 'del') { S.confirm = b.dataset.id; render(); }
   else if (a === 'delno') { S.confirm = null; render(); }
   else if (a === 'delyes') {
-    const id = b.dataset.id; S.confirm = null;
-    deleteDoc(doc(fs,'trans',id)).catch(fail);
-    if (db.starred.includes(id)) setDoc(doc(fs,'private',ME), {starred: arrayRemove(id)}, {merge:true}).catch(()=>{});
+    const id = b.dataset.id; S.confirm = null; b.disabled = true;
+    call('DELETE', '/trans/' + encodeURIComponent(id)).then(() => {
+      db.starred = db.starred.filter(x => x !== id); toast('削除しました。', 2500); loadTree(); syncSongs().catch(() => {});
+    }).catch(fail);
   }
   else if (a === 'bpmedit') { S.bpmEdit = true; render(); $('#bpmin')?.focus(); }
   else if (a === 'bpmcancel') { S.bpmEdit = false; render(); }
@@ -860,8 +855,9 @@ document.addEventListener('click', e => {
     const v = bpmClean($('#bpmin').value);
     if (!bpmOk(v)) { S.msg = 'BPMは「174」か「108-130」の形で入力してください。'; render(); setTimeout(()=>{S.msg='';render();},4000); return; }
     S.bpmEdit = false;
-    updateDoc(doc(fs,'songs',S.root), {bpm:v, bpmBy:ME, bpmAt:Date.now()}).catch(fail);
+    const sg = song(S.root); if (sg) putSongs([{...sg, bpm: v.replace(/\s/g, '')}]);
     render();
+    call('POST', '/songs/' + encodeURIComponent(S.root) + '/bpm', {bpm: v.replace(/\s/g, '')}).then(() => syncSongs()).catch(fail);
   }
   else if (a === 'add') { S.add = newAdd(S.view === 'tree' ? S.root : null); S.view = 'add'; S.bpmEdit = false; render(); window.scrollTo(0,0); }
   else if (a === 'bulk') { S.bulk = S.bulk || newBulk(); S.bulk.step = 'pick'; S.bulk.msg = ''; S.view = 'bulk'; render(); window.scrollTo(0,0); $('#bq')?.focus(); }
@@ -927,38 +923,60 @@ document.addEventListener('click', e => {
   }
   else if (a === 'regcancel') { A.reg = null; render(); }
   else if (a === 'regsave' && S.view === 'addsong') {
-    const r = createSong(A.reg);
+    b.disabled = true; b.textContent = '登録中…';
+    createSong(A.reg).then(r => {
     if (r.err) { A.err = r.err; render(); return; }
-    A.done = A.reg.title.trim(); A.reg = null; A.pq = ''; A.err = ''; A.it = []; A.itq = '';
+    A.done = song(r.id) ? song(r.id).title : A.reg.title.trim(); A.reg = null; A.pq = ''; A.err = ''; A.it = []; A.itq = '';
     render(); $('#pq')?.focus();
+    });
   }
   else if (a === 'regsave') {
-    const r = createSong(A.reg);
-    if (r.err) { A.err = r.err; render(); return; }
-    A[A.pick] = r.id; A.draft[A.pick] = null; A.reg = null; A.pq = ''; A.err = '';
-    A.pick = A.pick === 'from' && !A.to ? 'to' : null; if (A.pick) unstash(A, A.pick); render();
+    b.disabled = true; b.textContent = '登録中…';
+    createSong(A.reg).then(r => {
+      if (r.err) { A.err = r.err; render(); return; }
+      A[A.pick] = r.id; A.draft[A.pick] = null; A.reg = null; A.pq = ''; A.err = '';
+      A.pick = A.pick === 'from' && !A.to ? 'to' : null; if (A.pick) unstash(A, A.pick); render();
+    });
   }
   else if (a === 'quick') { A.memo = (A.memo ? A.memo + (/[、。\s]$/.test(A.memo)?'':'、') : '') + b.dataset.v; render(); }
   else if (a === 'rate') { A.rating = +b.dataset.v; render(); }
-  else if (a === 'save') {
+  else if (a === 'save') saveTrans(b);
+});
+async function saveTrans(b){
+  const A = S.add;
+  b.disabled = true; b.textContent = '保存中…';
+  const stop = m => { A.err = m; render(); };
     // 登録しかけの曲があれば、ここで一緒に登録する
     for (const k of ['from', 'to']) {
       if (A[k]) continue;
       const R = pendingReg(A, k);
-      if (!R) { A.err = (k === 'from' ? '前の曲' : '次の曲') + 'を選んでください。'; render(); return; }
-      const r = createSong(R);
-      if (r.err) { A.err = (k === 'from' ? '前の曲：' : '次の曲：') + r.err; render(); return; }
+      if (!R) return stop((k === 'from' ? '前の曲' : '次の曲') + 'を選んでください。');
+      const r = await createSong(R);
+      if (r.err) return stop((k === 'from' ? '前の曲：' : '次の曲：') + r.err);
       A[k] = r.id; A.draft[k] = null; if (A.pick === k) { A.reg = null; A.pq = ''; A.pick = null; }
     }
-    if (!A.from || !A.to) return;
-    if (A.from === A.to) { A.err = '前の曲と次の曲が同じです。'; render(); return; }
-    const id = newId('trans');
-    const data = {from:A.from, to:A.to, memo:A.memo.trim().slice(0,300), rating:A.rating, event:A.event.trim().slice(0,100), author:ME, at:Date.now()};
-    db.trans.push({id, ...data});
-    setDoc(doc(fs,'trans',id), data).catch(fail);
-    S.hist = []; S.dir = 'next'; goRoot(A.from, false);
-  }
-});
+    if (!A.from || !A.to) return stop('曲を選んでください。');
+    if (A.from === A.to) return stop('前の曲と次の曲が同じです。');
+    try {
+      await call('POST', '/trans', {id: newId(), from: A.from, to: A.to, memo: A.memo.trim().slice(0,300), rating: A.rating, event: A.event.trim().slice(0,100)});
+    } catch (e) { return stop('保存できませんでした（' + (e.code || 'エラー') + '）。'); }
+    S.hist = []; S.dir = 'next'; goRoot(A.from, false); syncSongs().catch(() => {});
+}
+async function migrate(b){
+  b.disabled = true; S.migrateMsg = '旧データを読み込み中…'; render();
+  try {
+    const F = await import('https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js');
+    const fsx = F.getFirestore(fb);
+    const get = async name => (await F.getDocs(F.collection(fsx, name))).docs.map(d => ({id: d.id, ...d.data()}));
+    const users = await get('users'), songs = await get('songs'), trans = await get('trans');
+    S.migrateMsg = `ユーザー${users.length}人・曲${songs.length}曲・つなぎ${trans.length}件を移しています…`; render();
+    for (let i = 0; i < Math.max(songs.length, trans.length, users.length, 1); i += 300) {
+      await call('POST', '/admin/import', {users: users.slice(i, i + 300), songs: songs.slice(i, i + 300), trans: trans.slice(i, i + 300)});
+    }
+    await syncSongs();
+    S.migrateMsg = `取り込みました（ユーザー${users.length}人・曲${songs.length}曲・つなぎ${trans.length}件）。`; render();
+  } catch (e) { console.error(e); S.migrateMsg = '取り込めませんでした（' + (e.code || e.message) + '）。'; render(); }
+}
 
 document.addEventListener('change', e => {
   const t = e.target;
