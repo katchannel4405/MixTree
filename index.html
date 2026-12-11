@@ -129,6 +129,13 @@ textarea.field{resize:vertical;min-height:72px}
 .save:disabled{opacity:.4}
 .err{color:#ff9a9a;font-size:13px;margin-top:6px}
 .sec{margin-top:18px}
+.stats{background:var(--s1);border-radius:12px;padding:6px 4px;overflow-x:auto}
+.stats table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
+.stats th,.stats td{padding:8px 6px;text-align:right;white-space:nowrap}
+.stats thead th{font-size:11px;color:var(--sub);font-weight:600;line-height:1.3;vertical-align:bottom}
+.stats tbody th{text-align:left;font-size:13px;color:var(--sub);font-weight:600}
+.stats tbody tr+tr{border-top:1px solid var(--s2)}
+.stats tr.tot td,.stats tr.tot th{color:var(--or);font-weight:700}
 </style>
 
 <style>
@@ -274,6 +281,19 @@ async function loadUser(id){
   S.udata = null; render();
   try { const d = await call('GET', '/users/' + encodeURIComponent(id)); putSongs(d.songs || []); addUsers(d.users); db.users[id] = d.profile; if (S.uid === id) { S.udata = d; render(); } }
   catch (e) { fail(e); }
+}
+async function loadStats(){ db.stats = 'loading'; if (S.view === 'settings') render(); try { db.stats = await call('GET', '/admin/stats'); } catch (e) { db.stats = 'error'; } if (S.view === 'settings') render(); }
+function vStats(){
+  const st = db.stats;
+  if (!st || st === 'loading') return '<p class="s">読み込み中…</p>';
+  if (st === 'error') return '<p class="s">読み込めませんでした。<button class="del" data-act="statsload">再読み込み</button></p>';
+  const lab = {1:'24時間', 7:'7日', 30:'30日', 90:'90日', 365:'365日'};
+  const n = v => Number(v || 0).toLocaleString('ja-JP');
+  const rows = st.days.map((d, i) => `<tr><th>${lab[d] || d + '日'}</th><td>${n(st.users.periods[i])}</td><td>${n(st.active.periods[i])}</td><td>${n(st.songs.periods[i])}</td><td>${n(st.trans.periods[i])}</td></tr>`).join('');
+  return `<div class="stats"><table>
+    <thead><tr><th></th><th>新規<br>ユーザー</th><th>投稿した<br>ユーザー</th><th>曲</th><th>つなぎ</th></tr></thead>
+    <tbody>${rows}<tr class="tot"><th>累計</th><td>${n(st.users.total)}</td><td>—</td><td>${n(st.songs.total)}</td><td>${n(st.trans.total)}</td></tr></tbody></table></div>
+    <p class="s" style="margin-top:6px">曲・つなぎは期間内に新しく投稿された数。「投稿したユーザー」は期間内に曲かつなぎを1件以上投稿した人の数。BAN中のユーザーと削除済みのデータは含みません。<br>${esc(new Date(st.at).toLocaleString('ja-JP'))} 時点 ・ <button class="del" data-act="statsload" style="padding:2px 10px">更新</button></p>`;
 }
 async function loadBans(){ try { const d = await call('GET', '/admin/bans'); db.bans = d.bans || []; if (S.view === 'settings') render(); } catch (e) {} }
 
@@ -557,6 +577,7 @@ function vSettings(){
       <button class="slot" data-act="hiddenopen"><span style="flex:1"><span class="t" style="display:block">非表示にしたつなぎ</span><span class="s">${db.hidden.size}件 ・ ここから再表示できます</span></span><span class="s">›</span></button>
       <button class="slot" data-act="mergesopen" style="margin-top:8px"><span style="flex:1"><span class="t" style="display:block">まとめた曲</span><span class="s">${Object.keys(db.merges).length}曲 ・ ここから解除できます</span></span><span class="s">›</span></button>
     </div>
+    ${S.admin ? `<div class="sec"><p class="lbl">アナリティクス（管理者）</p>${vStats()}</div>` : ''}
     ${S.admin ? `<div class="sec"><p class="lbl">BANしたユーザー（管理者）</p>${db.bans.length ? db.bans.map(v => [v.id, v]).map(([id, v]) => `
       <div class="recent" style="display:flex;align-items:center;gap:8px"><span style="flex:1"><b>${esc(v.name || '名前不明')}</b><br><span class="s">${esc(new Date(v.at || 0).toLocaleDateString('ja-JP'))}</span></span>
       <button class="del" data-act="unban" data-uid="${esc(id)}">解除</button></div>`).join('') : '<p class="s">いません。</p>'}</div>` : ''}
@@ -1069,7 +1090,8 @@ document.addEventListener('click', e => {
       .then(() => call('DELETE', '/trans/' + encodeURIComponent(tid))).then(() => { toast('削除しました。', 2500); syncSongs().catch(() => {}); loadNotifs(); }).catch(fail);
   }
   else if (a === 'user') { if (S.view !== 'user') S.backTo = S.view; S.uid = b.dataset.uid; S.view = 'user'; window.scrollTo(0,0); loadUser(S.uid); }
-  else if (a === 'settings') { S.backTo = S.view; S.set = {name: user(ME).name || '', x: user(ME).x || '', photo: !!user(ME).photo, notify: S.settings.notify, followersPublic: S.settings.followersPublic, err:''}; S.view = 'settings'; render(); window.scrollTo(0,0); if (S.admin) loadBans(); }
+  else if (a === 'statsload') { if (S.admin) loadStats(); }
+  else if (a === 'settings') { S.backTo = S.view; S.set = {name: user(ME).name || '', x: user(ME).x || '', photo: !!user(ME).photo, notify: S.settings.notify, followersPublic: S.settings.followersPublic, err:''}; S.view = 'settings'; render(); window.scrollTo(0,0); if (S.admin) { loadBans(); loadStats(); } }
   else if (a === 'uback') {
     if (['hidden','merges'].includes(S.view)) { S.view = 'settings'; S.set = S.set || {name: user(ME).name || '', x: user(ME).x || '', photo: !!user(ME).photo, notify: S.settings.notify, followersPublic: S.settings.followersPublic, err:''}; render(); return; }
     S.view = S.backTo === 'tree' && song(S.root) ? 'tree' : 'top'; render(); if (S.view === 'tree') loadTree(); else loadRecent();

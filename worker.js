@@ -470,6 +470,25 @@ async function api(request, env, url) {
       const r = await DB.prepare('SELECT id, name, banned_at FROM users WHERE banned_at IS NOT NULL ORDER BY banned_at DESC').all();
       return { bans: (r.results || []).map(u => ({ id: u.id, name: u.name, at: u.banned_at })) };
     }
+    // 全体のアナリティクス：期間ごとの新規ユーザー・曲・つなぎ・投稿した人
+    if (path === '/admin/stats' && method === 'GET') {
+      const DAYS = [1, 7, 30, 90, 365];
+      const t = now();
+      const since = DAYS.map(d => t - d * 86400000);
+      const cases = col => since.map((v, i) => `SUM(CASE WHEN ${col} >= ${v} THEN 1 ELSE 0 END) AS p${i}`).join(', ');
+      const [u, s, tr, act] = await DB.batch([
+        DB.prepare(`SELECT COUNT(*) AS total, ${cases('created_at')} FROM users WHERE banned_at IS NULL`),
+        DB.prepare(`SELECT COUNT(*) AS total, ${cases('created_at')} FROM songs WHERE deleted = 0`),
+        DB.prepare(`SELECT COUNT(*) AS total, ${cases('at')} FROM trans`),
+        // 期間内に曲かつなぎを投稿したユーザー（BAN中を除く）
+        DB.prepare(`SELECT ${since.map((v, i) => `(SELECT COUNT(*) FROM (SELECT author AS a FROM trans WHERE at >= ${v} UNION SELECT created_by FROM songs WHERE deleted = 0 AND created_at >= ${v}) x
+            WHERE x.a IN (SELECT id FROM users WHERE banned_at IS NULL)) AS p${i}`).join(', ')}`),
+      ]);
+      const row = r => (r.results && r.results[0]) || {};
+      const pack = r => ({ total: Number(row(r).total) || 0, periods: DAYS.map((_, i) => Number(row(r)['p' + i]) || 0) });
+      return { at: t, days: DAYS, users: pack(u), songs: pack(s), trans: pack(tr),
+        active: { periods: DAYS.map((_, i) => Number(row(act)['p' + i]) || 0) } };
+    }
     if (path === '/admin/ban' && method === 'POST') {
       const id = checkId(body.uid);
       if (id === uid) fail(400, 'self');
